@@ -357,7 +357,7 @@ outcome `:nonfinite`. `NaturalGradientForm(backend = …)` selects another backe
 A package can add a closed form of the target with a method of
 [`natural_gradient_target`](@ref) for its message type and the family of `q`.
 
-When [ClosedFormExpectations](https://github.com/biaslab/ClosedFormExpectations.jl) is loaded,
+When [ClosedFormExpectations](https://github.com/ReactiveBayes/ClosedFormExpectations.jl) is loaded,
 the target has a closed form wherever ClosedFormExpectations has one for the gradient
 `∇ E_q[ℓ] = E_q[ℓ(x) ∇ log q(x)]` of the message's log-density `ℓ`, which it computes with
 `BayesBase.expectation_gradient(ClosedFormExpectation(), ℓ, q)`. This covers univariate Gaussian
