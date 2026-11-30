@@ -75,12 +75,12 @@ end
     end
     # The message is the expected log-density, not the exact message: its log scale is unknown.
     @test logscale isa UndefinedLogScale && logscale.cause === :fallback
-    # Evaluating it allocates nothing: the expectation is prepared once, with the message. On
-    # Julia 1.10 the node's keyword function itself allocates 16 bytes a call.
-    logpdf(message, 1.0)
-    if VERSION >= v"1.11"
-        @test (@allocated logpdf(message, 1.0)) == 0
-    end
+    # Evaluating it allocates nothing: the expectation is prepared once, with the message. The
+    # count goes through a function, since before Julia 1.12 `@allocated` on a global, as `message`
+    # is in a test item, also counts the boxed result of a dynamic call
+    allocations(message) = @allocated logpdf(message, 1.0)
+    allocations(message)
+    @test allocations(message) == 0
 end
 
 @testitem "ExpectationRuleFallback: towards out, the support of the node's distribution" tags = [:universal] setup = [UniversalNodes] begin
