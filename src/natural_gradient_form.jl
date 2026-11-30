@@ -351,14 +351,17 @@ exponential family that has sites: a Gaussian of any dimension, a Gamma, or anot
 univariate family.
 
 - A point mass is its own site.
-- A closed message, a distribution, is its own site if the cavity is `missing` or of the same
-  family. A Gamma is converted to a `GammaShapeRate`, and a member of another non-Gaussian family
-  to an `ExponentialFamilyDistribution`, so that its products with the sites of the family are
-  closed, whether those sites are proper or not.
+- A closed message, a distribution, is its own site if the cavity is `missing`, of the same
+  family, or in no family that has sites. A Gamma is converted to a `GammaShapeRate`, and a member
+  of another non-Gaussian family to an `ExponentialFamilyDistribution`, so that its products with
+  the sites of the family are closed, whether those sites are proper or not. A cavity in no family
+  is, for one, a projection onto the domain made while another edge's site has not formed: a Beta
+  that passed as it is would not multiply with the Beta sites of the other edges, and the
+  marginal would stay a projection.
 - A raw message against a `missing` cavity passes as it is, as under belief propagation, with the
   outcome `(; method = :waiting)`; it takes a step once a cavity has formed.
-- If the cavity is in no family that has sites, such as a discrete one, the message passes, as
-  under [`LaplaceForm`](@ref). A cavity that is an unprojected product of raw messages is first
+- If the cavity is in no family that has sites, such as a discrete one, any other message passes,
+  as under [`LaplaceForm`](@ref). A cavity that is an unprojected product of raw messages is first
   replaced by its Laplace approximation where that is a Gaussian on the real line.
 - Any other message takes a damped step. This covers a raw log-density, a
   [`TiltedJointMessage`](@ref), a [`PushforwardMessage`](@ref), and a distribution of another
@@ -389,7 +392,10 @@ function site(form::NaturalGradientForm, message, cavity, previous = nothing)
     end
     cavity = seed_cavity(cavity)
     family = family_parameters(cavity)
-    isnothing(family) && return (; site = message, outcome = (; method = :passed))
+    if isnothing(family)
+        closed && return (; site = site_representation(message), outcome = (; method = :closed_form))
+        return (; site = message, outcome = (; method = :passed))
+    end
     if closed
         own = family_parameters(message)
         !isnothing(own) && own[1] === family[1] && return (; site = site_representation(message), outcome = (; method = :closed_form))
