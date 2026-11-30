@@ -4,7 +4,18 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.1]
+
+### Fixed
+
+- Under `NaturalGradientForm`, a closed message whose cavity is in no family with sites, such as a
+  projection onto the domain while another edge's site has not formed, enters in its site form, as
+  it does against a cavity of its family: a Beta as an `ExponentialFamilyDistribution`, a Gamma as a
+  `GammaShapeRate`. A Beta that passed as it was did not multiply with the other edges' Beta sites,
+  so a variable such as `y := tanh(x)` observed through Bernoulli nodes kept a projected marginal
+  on the unit interval instead of a Beta.
+
+## [1.1.0]
 
 ### Added
 

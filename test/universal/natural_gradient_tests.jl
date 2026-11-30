@@ -171,6 +171,12 @@ end
     @test prod(GenericProd(), own.site, GammaShapeRate(-0.5, 0.5)) == GammaShapeRate(0.5, 2.5)
     beta = site(form, Beta(2.0, 3.0), Beta(1.0, 1.0))
     @test beta.site isa ExponentialFamilyDistribution && convert(Distribution, beta.site) == Beta(2.0, 3.0)
+    # and so against a cavity in no family with sites, such as a projection onto the unit interval
+    # while another edge's site has not formed: a plain Beta would not multiply with the Beta sites
+    # of the other edges, and the variable's marginal would stay a projection
+    unformed = site(form, Beta(2.0, 3.0), EA.TransformedGaussian(NormalMeanVariance(0.0, 1.0), EA.UnitInterval()))
+    @test unformed.site isa ExponentialFamilyDistribution && convert(Distribution, unformed.site) == Beta(2.0, 3.0)
+    @test unformed.outcome.method === :closed_form
     # against a cavity in no family with sites, a categorical's, the message passes; a product of
     # raw messages is replaced by its Laplace approximation, a Gaussian, and the step is taken
     @test site(form, raw, Categorical([0.5, 0.5])).outcome.method === :passed
