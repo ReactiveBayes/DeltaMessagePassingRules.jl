@@ -3,9 +3,8 @@
 
     # Node function and specification
     @test DetLinear([1.0, -2.0], 0.5, [2.0, 1.0]) == 0.5
-    spec = MessagePassingRulesBase.nodespec(DetLinear)
-    @test spec.type === Deterministic
-    @test spec.interfaces == (:out, :w, :b, :in)
+    @test MessagePassingRulesBase.sdtype(DetLinear) isa Deterministic
+    @test Tuple(MessagePassingRulesBase.interfaces(DetLinear)) == (:out, :w, :b, :in)
 
     q_w = MvNormalMeanCovariance([1.0, -2.0], [0.25 0.05; 0.05 0.5])
     q_b = NormalMeanVariance(0.5, 0.1)
@@ -166,8 +165,9 @@ end
         node = DetLinear, target = (:w, :b, :in),
         m = (out = NormalWeightedMeanPrecision(0.0, 0.0), w = m_w, b = m_b, in = m_in),
     ))
-    @test mean(q_flat) ≈ μ_fw
-    @test cov(q_flat) ≈ Σ_fw
+    μ_fl, Σ_fl = mean_cov(q_flat)
+    @test μ_fl ≈ μ_fw
+    @test Σ_fl ≈ Σ_fw
 
     # Observed PointMass input returns FactorizedCluster with exact linear-Gaussian posterior on (w, b)
     x_obs = [2.0, 1.0]
@@ -184,7 +184,8 @@ end
     Λ_post = Λ_prior + κ_out * (a * a')
     μ_post = Λ_post \ (ξ_prior + ξ_out * a)
     Σ_post = inv(Λ_post)
-    q_wb = q_pm.factors[1]
-    @test mean(q_wb) ≈ μ_post rtol = 1.0e-12
-    @test cov(q_wb) ≈ Σ_post rtol = 1.0e-12
+    q_wb = component(q_pm.joint, 1)
+    μ_wb, Σ_wb = mean_cov(q_wb)
+    @test μ_wb ≈ μ_post rtol = 1.0e-12
+    @test Σ_wb ≈ Σ_post rtol = 1.0e-12
 end
