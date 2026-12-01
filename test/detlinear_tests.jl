@@ -14,10 +14,12 @@
     μh, Σh = mean_cov(m_in)
 
     # Forward (:out): exact first and second moments, verified analytically and by Monte Carlo
-    fwd = getresult(@call_message_update_rule(
-        node = DetLinear, target = :out,
-        q = (w = q_w, b = q_b), m = (in = m_in,),
-    ))
+    fwd = getresult(
+        @call_message_update_rule(
+            node = DetLinear, target = :out,
+            q = (w = q_w, b = q_b), m = (in = m_in,),
+        )
+    )
     @test fwd isa NormalMeanVariance
     expected_m = dot(μw, μh) + μb
     expected_v = dot(μw, Σh, μw) + dot(μh, Σw, μh) + tr(Σw * Σh) + vb
@@ -35,10 +37,12 @@
 
     # Forward (:out) with observed PointMass input
     x_obs = [2.0, 1.0]
-    fwd_pm = getresult(@call_message_update_rule(
-        node = DetLinear, target = :out,
-        q = (w = q_w, b = q_b), m = (in = PointMass(x_obs),),
-    ))
+    fwd_pm = getresult(
+        @call_message_update_rule(
+            node = DetLinear, target = :out,
+            q = (w = q_w, b = q_b), m = (in = PointMass(x_obs),),
+        )
+    )
     @test mean(fwd_pm) ≈ dot(μw, x_obs) + μb
     @test var(fwd_pm) ≈ dot(x_obs, Σw, x_obs) + vb
 
@@ -46,43 +50,53 @@
     m_out = NormalWeightedMeanPrecision(1.2, 0.4)
     ξ, κ = weightedmean_precision(m_out)
 
-    bwd_in = getresult(@call_message_update_rule(
-        node = DetLinear, target = :in,
-        m = (out = m_out,), q = (w = q_w, b = q_b),
-    ))
+    bwd_in = getresult(
+        @call_message_update_rule(
+            node = DetLinear, target = :in,
+            m = (out = m_out,), q = (w = q_w, b = q_b),
+        )
+    )
     @test bwd_in isa MvNormalWeightedMeanPrecision
     ξ_in, W_in = weightedmean_precision(bwd_in)
     @test ξ_in ≈ (ξ - κ * μb) .* μw
     @test W_in ≈ κ .* (μw * μw' + Σw)
 
-    bwd_w = getresult(@call_message_update_rule(
-        node = DetLinear, target = :w,
-        m = (out = m_out,), q = (b = q_b, in = m_in),
-    ))
+    bwd_w = getresult(
+        @call_message_update_rule(
+            node = DetLinear, target = :w,
+            m = (out = m_out,), q = (b = q_b, in = m_in),
+        )
+    )
     @test bwd_w isa MvNormalWeightedMeanPrecision
     ξ_w, W_w = weightedmean_precision(bwd_w)
     @test ξ_w ≈ (ξ - κ * μb) .* μh
     @test W_w ≈ κ .* (μh * μh' + Σh)
 
-    bwd_w_pm = getresult(@call_message_update_rule(
-        node = DetLinear, target = :w,
-        m = (out = m_out,), q = (b = q_b, in = PointMass(x_obs)),
-    ))
+    bwd_w_pm = getresult(
+        @call_message_update_rule(
+            node = DetLinear, target = :w,
+            m = (out = m_out,), q = (b = q_b, in = PointMass(x_obs)),
+        )
+    )
     ξ_wp, W_wp = weightedmean_precision(bwd_w_pm)
     @test ξ_wp ≈ (ξ - κ * μb) .* x_obs
     @test W_wp ≈ κ .* (x_obs * x_obs')
 
-    bwd_b = getresult(@call_message_update_rule(
-        node = DetLinear, target = :b,
-        m = (out = m_out,), q = (w = q_w, in = m_in),
-    ))
+    bwd_b = getresult(
+        @call_message_update_rule(
+            node = DetLinear, target = :b,
+            m = (out = m_out,), q = (w = q_w, in = m_in),
+        )
+    )
     @test bwd_b isa NormalWeightedMeanPrecision
     @test collect(weightedmean_precision(bwd_b)) ≈ [ξ - κ * dot(μw, μh), κ]
 
-    bwd_b_pm = getresult(@call_message_update_rule(
-        node = DetLinear, target = :b,
-        m = (out = m_out,), q = (w = q_w, in = PointMass(x_obs)),
-    ))
+    bwd_b_pm = getresult(
+        @call_message_update_rule(
+            node = DetLinear, target = :b,
+            m = (out = m_out,), q = (w = q_w, in = PointMass(x_obs)),
+        )
+    )
     @test collect(weightedmean_precision(bwd_b_pm)) ≈ [ξ - κ * dot(μw, x_obs), κ]
 end
 
@@ -127,65 +141,64 @@ end
     @test_throws DimensionMismatch @call_message_update_rule(node = DetLinear, target = :b, m = (out = NormalWeightedMeanPrecision(1.0, 0.5),), q = (w = q_w3, in = q_in))
 end
 
-@testitem "DetLinear: exact RTS joint marginal q(w, b, in) and Bethe free energy entropy" begin
-    using DeltaMessagePassingRules, MessagePassingRulesBase, MessagePassingRulesApproximations, ExponentialFamily, BayesBase, Distributions, LinearAlgebra
+@testitem "DetLinear: consistent FactorizedCluster marginal q(w)q(b)q(in) for Bethe free energy" begin
+    using DeltaMessagePassingRules, MessagePassingRulesBase, ExponentialFamily, BayesBase, Distributions, LinearAlgebra
 
     m_w = MvNormalMeanCovariance([1.0, -2.0], [0.25 0.05; 0.05 0.5])
     m_b = NormalMeanVariance(0.5, 0.1)
     m_in = MvNormalMeanCovariance([2.0, 1.0], [0.2 -0.04; -0.04 0.4])
     m_out = NormalWeightedMeanPrecision(1.2, 0.4)
 
-    q_joint = getresult(@call_marginal_update_rule(
-        node = DetLinear, target = (:w, :b, :in),
-        m = (out = m_out, w = m_w, b = m_b, in = m_in),
-    ))
-    @test q_joint isa JointNormal
-    μ_j, Σ_j = mean_cov(q_joint)
-    @test length(μ_j) == 5
-    @test isposdef(Symmetric(Σ_j))
+    q_cl = getresult(
+        @call_marginal_update_rule(
+            node = DetLinear, target = (:w, :b, :in),
+            m = (out = m_out, w = m_w, b = m_b, in = m_in),
+        )
+    )
+    @test q_cl isa FactorizedCluster
+    q_w, q_b, q_in = component(q_cl.joint, 1), component(q_cl.joint, 2), component(q_cl.joint, 3)
 
-    # Cross-check against smoothRTS directly using exact moments
-    μw, Σw = mean_cov(m_w); μb, vb = mean_var(m_b); μh, Σh = mean_cov(m_in)
-    μ_fw, Σ_fw = mean_cov(convert(JointNormal, (μw, μb, μh), (Σw, vb, Σh)))
-    μ̃ = dot(μw, μh) + μb
-    ṽ = dot(μw, Σh, μw) + dot(μh, Σw, μh) + tr(Σw * Σh) + vb
-    C = vcat(Σw * μh, vb, Σh * μw)
-    μ_rts, Σ_rts = smoothRTS(μ̃, ṽ, C, μ_fw, Σ_fw, mean(m_out), var(m_out))
-    @test μ_j ≈ μ_rts rtol = 1.0e-12
-    @test Σ_j ≈ Σ_rts rtol = 1.0e-12
+    # Fixed-point self-consistency: each factor equals inbound message * backward DetLinear message!
+    bwd_w = getresult(@call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_b, in = q_in)))
+    bwd_b = getresult(@call_message_update_rule(node = DetLinear, target = :b, m = (out = m_out,), q = (w = q_w, in = q_in)))
+    bwd_in = getresult(@call_message_update_rule(node = DetLinear, target = :in, m = (out = m_out,), q = (w = q_w, b = q_b)))
+    @test mean(q_w) ≈ mean(prod(ClosedProd(), m_w, bwd_w)) rtol = 1.0e-10
+    @test cov(q_w) ≈ cov(prod(ClosedProd(), m_w, bwd_w)) rtol = 1.0e-10
+    @test mean(q_b) ≈ mean(prod(ClosedProd(), m_b, bwd_b)) rtol = 1.0e-10
+    @test var(q_b) ≈ var(prod(ClosedProd(), m_b, bwd_b)) rtol = 1.0e-10
+    @test mean(q_in) ≈ mean(prod(ClosedProd(), m_in, bwd_in)) rtol = 1.0e-10
+    @test cov(q_in) ≈ cov(prod(ClosedProd(), m_in, bwd_in)) rtol = 1.0e-10
 
-    # Matrix determinant lemma identity for differential entropy H[q(w, b, in)]
-    κ = precision(m_out)
-    expected_entropy = entropy(m_w) + entropy(m_b) + entropy(m_in) +
-        0.5 * log((1 + κ * tr(Σw * Σh)) / (1 + κ * ṽ))
-    @test entropy(q_joint) ≈ expected_entropy rtol = 1.0e-12
+    # Entropy of FactorizedCluster equals exact sum of factor entropies (zero mismatch vs variable entropies!)
+    @test entropy(q_cl) ≈ entropy(q_w) + entropy(q_b) + entropy(q_in) rtol = 1.0e-12
 
-    # Flat outbound message (κ = 0) leaves joint equal to product of inbound messages
-    q_flat = getresult(@call_marginal_update_rule(
-        node = DetLinear, target = (:w, :b, :in),
-        m = (out = NormalWeightedMeanPrecision(0.0, 0.0), w = m_w, b = m_b, in = m_in),
-    ))
-    μ_fl, Σ_fl = mean_cov(q_flat)
-    @test μ_fl ≈ μ_fw
-    @test Σ_fl ≈ Σ_fw
+    # Flat outbound message (κ = 0) returns inbound messages immediately
+    q_flat = getresult(
+        @call_marginal_update_rule(
+            node = DetLinear, target = (:w, :b, :in),
+            m = (out = NormalWeightedMeanPrecision(0.0, 0.0), w = m_w, b = m_b, in = m_in),
+        )
+    )
+    @test q_flat isa FactorizedCluster
+    @test mean(component(q_flat.joint, 1)) ≈ mean(m_w)
+    @test mean(component(q_flat.joint, 2)) ≈ mean(m_b)
+    @test mean(component(q_flat.joint, 3)) ≈ mean(m_in)
 
-    # Observed PointMass input returns FactorizedCluster with exact linear-Gaussian posterior on (w, b)
+    # Observed PointMass input returns consistent FactorizedCluster((:w,) => q_w, (:b,) => q_b, (:in,) => PointMass)
     x_obs = [2.0, 1.0]
-    q_pm = getresult(@call_marginal_update_rule(
-        node = DetLinear, target = (:w, :b, :in),
-        m = (out = m_out, w = m_w, b = m_b, in = PointMass(x_obs)),
-    ))
+    q_pm = getresult(
+        @call_marginal_update_rule(
+            node = DetLinear, target = (:w, :b, :in),
+            m = (out = m_out, w = m_w, b = m_b, in = PointMass(x_obs)),
+        )
+    )
     @test q_pm isa FactorizedCluster
-    # Exact conjugate linear-Gaussian posterior for y = [x; 1]ᵀ [w; b]
-    a = vcat(x_obs, 1.0)
-    Λ_prior = inv(Matrix(Symmetric(cat(Σw, vb; dims = (1, 2)))))
-    ξ_prior = Λ_prior * vcat(μw, μb)
-    ξ_out, κ_out = weightedmean_precision(m_out)
-    Λ_post = Λ_prior + κ_out * (a * a')
-    μ_post = Λ_post \ (ξ_prior + ξ_out * a)
-    Σ_post = inv(Λ_post)
-    q_wb = component(q_pm.joint, 1)
-    μ_wb, Σ_wb = mean_cov(q_wb)
-    @test μ_wb ≈ μ_post rtol = 1.0e-12
-    @test Σ_wb ≈ Σ_post rtol = 1.0e-12
+    q_wp, q_bp, q_inp = component(q_pm.joint, 1), component(q_pm.joint, 2), component(q_pm.joint, 3)
+    @test q_inp == PointMass(x_obs)
+    bwd_wp = getresult(@call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_bp, in = q_inp)))
+    bwd_bp = getresult(@call_message_update_rule(node = DetLinear, target = :b, m = (out = m_out,), q = (w = q_wp, in = q_inp)))
+    @test mean(q_wp) ≈ mean(prod(ClosedProd(), m_w, bwd_wp)) rtol = 1.0e-10
+    @test cov(q_wp) ≈ cov(prod(ClosedProd(), m_w, bwd_wp)) rtol = 1.0e-10
+    @test mean(q_bp) ≈ mean(prod(ClosedProd(), m_b, bwd_bp)) rtol = 1.0e-10
+    @test var(q_bp) ≈ var(prod(ClosedProd(), m_b, bwd_bp)) rtol = 1.0e-10
 end

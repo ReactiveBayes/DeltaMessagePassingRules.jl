@@ -56,20 +56,15 @@ Given an outbound Gaussian site `m(out)` with weighted mean `ξ` and precision `
 
 When `m(out)` is flat (`ξ = 0, κ = 0`), every backward rule returns a flat zero-precision message.
 
-### Joint marginal (`q(w, b, in)`) and Bethe free energy
+### Factorized input marginal (`q(w)q(b)q(in)`) and Bethe free energy
 
 Because `DetLinear` is deterministic, its term in the Bethe free energy is `-H[q(w, b, in)]`.
-The joint marginal rule computes the exact second-order Rauch–Tung–Striebel Gaussian joint from
-the inbound messages using the exact forward variance `ṽ` and exact cross-covariance
-`C = [Σ_w μ_h; v_b; Σ_h μ_w]`:
-
-```math
-\Sigma_{\mathrm{joint}} = \operatorname{blkdiag}(\Sigma_w, v_b, \Sigma_h) - \frac{\kappa_+}{1 + \kappa_+ \tilde{v}}\, C C^\top,
-```
-
-a rank-1 update with no matrix inversion that is guaranteed positive definite for all `κ₊ ≥ 0`.
-When `in` is a `PointMass`, the rule returns a `FactorizedCluster` with the exact linear-Gaussian
-joint over `(w, b)` and the point mass on `in`.
+To stay consistent with the mean-field backward rules `q(w)q(b)q(in)`, the marginal rule for
+`(:w, :b, :in)` returns a `FactorizedCluster((:w,) => q_w, (:b,) => q_b, (:in,) => q_in)` whose
+factors are the fixed-point mean-field marginals under the inbound messages `(m_out, m_w, m_b, m_in)`.
+At convergence these match the variable marginals exactly, so `-H[q(w, b, in)] = -(H[q(w)] + H[q(b)] + H[q(in)])`
+cancels the input variable entropies cleanly with no $(2d + 1) \times (2d + 1)$ joint matrix.
+When `in` is a `PointMass`, the rule returns `FactorizedCluster((:w,) => q_w, (:b,) => q_b, (:in,) => m_in)`.
 
 ## Interfaces
 
@@ -148,8 +143,10 @@ true
 - The forward rule reads `q(w)`, `q(b)` and `m(in)`, while the backward rules read `q(w)`, `q(b)`
   and `q(in)`, so models must initialise `q(w)`, `q(b)` and (when latent) `q(in)`.
 - The combination of moment-matched forward and mean-field quadratic pullback is an approximate
-  hybrid scheme; the joint marginal `q(w, b, in)` supplies a second-order RTS Gaussian entropy for
-  the Bethe free energy rather than an exact variational lower bound.
+  hybrid scheme; the `FactorizedCluster` marginal rule keeps the input entropy term
+  `-H[q(w)] - H[q(b)] - H[q(in)]` consistent with the backward rules, while the forward Gaussian
+  approximation on `out` makes the Bethe free energy an approximate diagnostic rather than a
+  strict variational bound.
 - Precisions on `m(out)` below zero are clamped to zero in the backward and joint rules to keep
   returned precision matrices positive semidefinite.
 

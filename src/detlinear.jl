@@ -20,9 +20,9 @@ model names no algorithm:
   mean `μ_wᵀ μ_h + μ_b` and variance `μ_wᵀ Σ_h μ_w + μ_hᵀ Σ_w μ_h + tr(Σ_w Σ_h) + v_b`;
 - towards `in`, `w` and `b`: closed-form quadratic pullback of the Gaussian site `m(out)`
   (with weighted mean `ξ` and precision `κ ≥ 0`) in expectation over the other inputs' marginals;
-- the joint marginal `q(w, b, in)`: exact second-order Rauch–Tung–Striebel Gaussian joint from
-  the inbound messages on `out`, `w`, `b` and `in`, which supplies `-H[q(w, b, in)]` for the
-  Bethe free energy without quadrature.
+- the joint marginal `q(w, b, in)`: factorized mean-field `FactorizedCluster` matching the
+  `q(w)q(b)q(in)` factorization of the backward rules, which supplies `-H[q(w)] - H[q(b)] - H[q(in)]`
+  consistently for the Bethe free energy without quadrature.
 
 Because the forward rule uses `m(in)` while the backward rules read `q(w)`, `q(b)` and `q(in)`,
 a model initialises the marginals of `w`, `b` and (when latent) `in`. Compared with `SoftDot`,
@@ -65,9 +65,9 @@ DetLinear(w, b, in) = dot(w, in) + b
     algorithm = DefaultAlgorithm,
     dependencies = [
         :out => (q[:w], q[:b], m[:in]),
-        :in  => (m[:out], q[:w], q[:b]),
-        :w   => (m[:out], q[:b], q[:in]),
-        :b   => (m[:out], q[:w], q[:in]),
+        :in => (m[:out], q[:w], q[:b]),
+        :w => (m[:out], q[:b], q[:in]),
+        :b => (m[:out], q[:w], q[:in]),
     ],
     free_energy_partition = [(:out,), (:w, :b, :in)],
 )
@@ -178,9 +178,10 @@ end
     end,
 )
 
-# Joint marginal q(w, b, in) for Bethe free energy (-H[q(w, b, in)]):
-# Exact closed-form second-order RTS Gaussian update using exact forward variance and
-# cross-covariance C = [Σ_w μ_h; v_b; Σ_h μ_w], rank-1 update with zero matrix inversions.
+# Joint marginal q(w, b, in) for Bethe free energy:
+# Consistent with the mean-field backward rules `q(w)q(b)q(in)`, returns a `FactorizedCluster`
+# whose factors are the fixed-point mean-field marginals under the inbound messages `(m_out, m_w, m_b, m_in)`,
+# so that `-H[q(w, b, in)] = -(H[q(w)] + H[q(b)] + H[q(in)])` cancels the variable entropies exactly.
 @define_marginal_update_rule(
     node = DetLinear, target = (:w, :b, :in), pure = true,
     args = (
@@ -191,78 +192,93 @@ end
     ),
     body = (args) -> begin
         ξ_out, κ_out = weightedmean_precision(args.m[:out])
-        μw, Σw = mean_cov(args.m[:w])
-        μb, vb = mean_var(args.m[:b])
-        μh, Σh = _detlinear_in_stats(args.m[:in])
-        _detlinear_check_dims(μw, μh)
-        d = length(μw)
-        T = promote_type(typeof(float(ξ_out)), eltype(μw), typeof(float(μb)), eltype(μh))
+        ξw0, Ww0 = weightedmean_precision(args.m[:w])
+        ξb0, wb0 = weightedmean_precision(args.m[:b])
+        μh0, Σh0 = _detlinear_in_stats(args.m[:in])
+        d = length(ξw0)
+        _detlinear_check_dims(ξw0, μh0)
+        T = promote_type(typeof(float(ξ_out)), eltype(ξw0), typeof(float(ξb0)), eltype(μh0))
         κp = max(convert(T, κ_out), zero(T))
         ξt = convert(T, ξ_out)
-        μ̃ = convert(T, dot(μw, μh) + μb)
 
-        if isnothing(Σh)
-            # Observed `in = PointMass(x)`: exact linear-Gaussian joint over (w, b)
-            ṽ = convert(T, dot(μh, Σw, μh) + vb)
-            g = inv(one(T) + κp * ṽ)
-            r = ξt - κp * μ̃
-            c_w = Σw * μh
-            C = Vector{T}(undef, d + 1)
-            @inbounds for i in 1:d
-                C[i] = c_w[i]
+        if iszero(ξt) && iszero(κp)
+            return FactorizedCluster((:w,) => args.m[:w], (:b,) => args.m[:b], (:in,) => args.m[:in])
+        end
+
+        ξw0_t = convert(Vector{T}, ξw0)
+        Ww0_t = Matrix{T}(Ww0)
+        ξb0_t = convert(T, ξb0)
+        wb0_t = convert(T, wb0)
+
+        # Initialize factor marginals from inbound messages
+        μw, Σw = mean_cov(args.m[:w])
+        μw_t = Vector{T}(μw)
+        Σw_t = Matrix{T}(Σw)
+        μb_t = convert(T, mean(args.m[:b]))
+        wb_post = wb0_t + κp
+
+        if isnothing(Σh0)
+            # Observed `in = PointMass(x)`: exact coordinate fixed point for q(w)q(b)
+            x_t = Vector{T}(μh0)
+            Ww_post = Matrix{T}(Symmetric(Ww0_t .+ κp .* (x_t * x_t')))
+            Fw = cholesky(Symmetric(Ww_post))
+            for _ in 1:20
+                μw_old = μw_t
+                μb_old = μb_t
+                μw_t = Fw \ (ξw0_t .+ (ξt - κp * μb_t) .* x_t)
+                μb_t = (ξb0_t + ξt - κp * dot(μw_t, x_t)) / wb_post
+                if norm(μw_t - μw_old) + abs(μb_t - μb_old) <= convert(T, 1.0e-11) * (one(T) + norm(μw_t) + abs(μb_t))
+                    break
+                end
             end
-            C[d + 1] = vb
+            q_w = MvNormalWeightedMeanPrecision(ξw0_t .+ (ξt - κp * μb_t) .* x_t, Ww_post)
+            q_b = NormalWeightedMeanPrecision(ξb0_t + ξt - κp * dot(μw_t, x_t), wb_post)
+            return FactorizedCluster((:w,) => q_w, (:b,) => q_b, (:in,) => args.m[:in])
+        end
 
-            μ_wb = Vector{T}(undef, d + 1)
-            @inbounds for i in 1:d
-                μ_wb[i] = μw[i] + (g * r) * C[i]
+        # Full latent case: coordinate fixed point for q(w)q(b)q(in)
+        ξh0, Wh0 = weightedmean_precision(args.m[:in])
+        ξh0_t = convert(Vector{T}, ξh0)
+        Wh0_t = Matrix{T}(Wh0)
+        μh_t = Vector{T}(μh0)
+        Σh_t = Matrix{T}(Σh0)
+
+        ξw_post = copy(ξw0_t)
+        Ww_post = copy(Ww0_t)
+        ξh_post = copy(ξh0_t)
+        Wh_post = copy(Wh0_t)
+
+        for _ in 1:25
+            μw_old = μw_t
+            μh_old = μh_t
+            μb_old = μb_t
+
+            # Update q(w) given q(b), q(in)
+            ξw_post = ξw0_t .+ (ξt - κp * μb_t) .* μh_t
+            Ww_post = Matrix{T}(Symmetric(Ww0_t .+ κp .* (μh_t * μh_t' .+ Σh_t)))
+            Fw = cholesky(Symmetric(Ww_post))
+            μw_t = Fw \ ξw_post
+            Σw_t = inv(Fw)
+
+            # Update q(b) given q(w), q(in)
+            μb_t = (ξb0_t + ξt - κp * dot(μw_t, μh_t)) / wb_post
+
+            # Update q(in) given q(w), q(b)
+            ξh_post = ξh0_t .+ (ξt - κp * μb_t) .* μw_t
+            Wh_post = Matrix{T}(Symmetric(Wh0_t .+ κp .* (μw_t * μw_t' .+ Σw_t)))
+            Fh = cholesky(Symmetric(Wh_post))
+            μh_t = Fh \ ξh_post
+            Σh_t = inv(Fh)
+
+            δ = norm(μw_t - μw_old) + norm(μh_t - μh_old) + abs(μb_t - μb_old)
+            if δ <= convert(T, 1.0e-11) * (one(T) + norm(μw_t) + norm(μh_t) + abs(μb_t))
+                break
             end
-            μ_wb[d + 1] = μb + (g * r) * C[d + 1]
-
-            Σ_wb = zeros(T, d + 1, d + 1)
-            @inbounds for j in 1:d, i in 1:d
-                Σ_wb[i, j] = Σw[i, j]
-            end
-            Σ_wb[d + 1, d + 1] = vb
-            s = g * κp
-            @inbounds for j in 1:(d + 1), i in 1:(d + 1)
-                Σ_wb[i, j] -= s * C[i] * C[j]
-            end
-            q_wb = JointNormal(MvNormalMeanCovariance(μ_wb, Matrix{T}(Symmetric(Σ_wb))), ((d,), ()))
-            return FactorizedCluster((:w, :b) => q_wb, (:in,) => args.m[:in])
         end
 
-        # Full latent case: exact second-order RTS joint over (w, b, in)
-        ṽ = convert(T, dot(μw, Σh, μw) + dot(μh, Σw, μh) + dot(Σw, Σh) + vb)
-        g = inv(one(T) + κp * ṽ)
-        r = ξt - κp * μ̃
-        c_w = Σw * μh
-        c_h = Σh * μw
-        n = 2d + 1
-        C = Vector{T}(undef, n)
-        @inbounds for i in 1:d
-            C[i] = c_w[i]
-            C[d + 1 + i] = c_h[i]
-        end
-        C[d + 1] = vb
-
-        μ_joint = Vector{T}(undef, n)
-        @inbounds for i in 1:d
-            μ_joint[i] = μw[i] + (g * r) * C[i]
-            μ_joint[d + 1 + i] = μh[i] + (g * r) * C[d + 1 + i]
-        end
-        μ_joint[d + 1] = μb + (g * r) * C[d + 1]
-
-        Σ_joint = zeros(T, n, n)
-        @inbounds for j in 1:d, i in 1:d
-            Σ_joint[i, j] = Σw[i, j]
-            Σ_joint[d + 1 + i, d + 1 + j] = Σh[i, j]
-        end
-        Σ_joint[d + 1, d + 1] = vb
-        s = g * κp
-        @inbounds for j in 1:n, i in 1:n
-            Σ_joint[i, j] -= s * C[i] * C[j]
-        end
-        return JointNormal(MvNormalMeanCovariance(μ_joint, Matrix{T}(Symmetric(Σ_joint))), ((d,), (), (d,)))
+        q_w = MvNormalWeightedMeanPrecision(ξw_post, Ww_post)
+        q_b = NormalWeightedMeanPrecision(ξb0_t + ξt - κp * dot(μw_t, μh_t), wb_post)
+        q_in = MvNormalWeightedMeanPrecision(ξh_post, Wh_post)
+        return FactorizedCluster((:w,) => q_w, (:b,) => q_b, (:in,) => q_in)
     end,
 )
