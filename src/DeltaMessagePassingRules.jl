@@ -6,6 +6,8 @@ with MessagePassingRulesBase. The function is arbitrary, so the rules approximat
 messages through `f` by an approximation method, which the node's algorithm names.
 
 - [`DeltaFn`](@ref): the node, with interfaces `out` and the group `in`;
+- [`DetLinear`](@ref): the deterministic bilinear affine node `out = dot(w, in) + b` for
+  multivariate Gaussian weights and inputs (or an observed `PointMass` input);
 - [`DeltaApproximation`](@ref): its algorithm, which a model must give, holding the method and
   an optional known inverse of `f`;
 - the Gaussian methods [`Unscented`](@extref MessagePassingRulesApproximations.Unscented) and
@@ -39,7 +41,7 @@ true
 module DeltaMessagePassingRules
 
 using MessagePassingRulesBase, BayesBase, ExponentialFamily, Distributions
-using MessagePassingRulesBase: AbstractAlgorithm, Target, getnodefn, with_outcome, FactorizedCluster, RuleArgs, RuleNotFound, find_message_rule, message_passing_rule, getresult
+using MessagePassingRulesBase: AbstractAlgorithm, DefaultAlgorithm, Target, getnodefn, with_outcome, FactorizedCluster, RuleArgs, RuleNotFound, find_message_rule, message_passing_rule, getresult
 using MessagePassingRulesApproximations: MessagePassingRulesApproximations, Unscented, Linearization, unscented_statistics, smoothRTS
 using MessagePassingRulesBase: IndexedTarget, ClusterTarget, cluster_members, NodeFunctionLogPdf, nodefunction, rule_inputs, interfaces, interface_groups, sdtype, target_edge, target_index
 using BayesBase: FactorizedJoint, expectation, prepare_expectation
@@ -49,7 +51,7 @@ using LinearAlgebra: LinearAlgebra, Symmetric, cholesky, dot, isposdef, issucces
 using ForwardDiff: ForwardDiff
 using Compat: @compat
 
-export DeltaFn, DeltaApproximation, is_delta_node_compatible
+export DeltaFn, DeltaApproximation, is_delta_node_compatible, DetLinear
 export CVIProjection, CVISamplingStrategy, FullSampling, MeanBased, ProposalDistributionContainer
 
 const EA = ExpectationApproximations
@@ -57,6 +59,7 @@ const EA = ExpectationApproximations
 include("node.jl")
 include("approximate.jl")
 include("rules/gaussian.jl")
+include("detlinear.jl")
 include("cvi_projection.jl")
 include("expectation_fallback.jl")
 include("expectation_joint.jl")
