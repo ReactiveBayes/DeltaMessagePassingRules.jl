@@ -173,19 +173,13 @@ end
     @test logpdf(root, -0.5) == -Inf
     @test logpdf(root, 0.5) ≈ logpdf(Gamma(2.0, 1.0), 0.25) + log(2 * 0.5) rtol = 1.0e-12
 
-    # prepared at the first evaluation, not when the message is made, and then reused: an evaluation
-    # only evaluates the prepared density, of a type known once it is prepared
-    fresh = PushforwardMessage(exp, (NormalMeanVariance(0.3, 0.5),))
-    @test isnothing(fresh.density[])
-    logpdf(fresh, 1.0)
-    prepared = fresh.density[]
-    @test !isnothing(prepared) && (logpdf(fresh, 2.0); fresh.density[] === prepared)
+    # prepared once: an evaluation only evaluates the prepared density
+    logpdf(lognormal, 1.0)
     allocations(message, z) = @allocated logpdf(message, z)
-    allocations(fresh, 1.0)
-    @test allocations(fresh, 1.0) <= 32
-    @test logpdf(fresh, 1.0) isa Float64 && ForwardDiff.derivative(z -> logpdf(fresh, z), 1.0) isa Float64
+    allocations(lognormal, 1.0)
+    @test allocations(lognormal, 1.0) == 0
     # and compared by its function and inputs, as before
-    @test same_message(lognormal, fresh)
+    @test same_message(lognormal, PushforwardMessage(exp, (NormalMeanVariance(0.3, 0.5),)))
 
     # a density that cannot be prepared fails where it is evaluated, not where the message is made
     struct Unsupported <: ContinuousUnivariateDistribution end

@@ -23,7 +23,7 @@ SUITE["pushforward"]["logpdf, logistic"] = @benchmarkable logpdf($logitnormal, 0
 SUITE["pushforward"]["logpdf, 1/x"] = @benchmarkable logpdf($reciprocal, 0.8)
 SUITE["pushforward"]["logpdf, abs2"] = @benchmarkable logpdf($square, 0.8)
 
-# Making a message, which does not prepare its density
+# Making a message, which prepares its density
 SUITE["pushforward"]["make, exp"] = @benchmarkable PushforwardMessage(exp, $((input,)))
 
 # The projection of a cavity that is a pushforward, as for `λ := exp(z)` under
@@ -31,5 +31,5 @@ SUITE["pushforward"]["make, exp"] = @benchmarkable PushforwardMessage(exp, $((in
 const form = VariationalForm()
 SUITE["projection"]["variational, exp"] = @benchmarkable variational_form($form, $lognormal)
 SUITE["projection"]["variational, logistic"] = @benchmarkable variational_form($form, $logitnormal)
-# as the engine meets them: a new message each time, whose density is prepared by the projection
+# as the engine meets them: a new message each time, which prepares its density when it is made
 SUITE["projection"]["variational, new message, exp"] = @benchmarkable variational_form($form, PushforwardMessage(exp, $((input,))))
