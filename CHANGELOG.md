@@ -4,6 +4,20 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Reuse default expectation rules instead of rebuilding their quadrature on each projection,
+  including when a caller supplies its own backend. Expensive fallback starts and domain queries
+  are evaluated only when needed.
+- Reuse a `PushforwardMessage`'s monotonicity analysis for domain queries, including an unknown
+  domain, while preserving deferred preparation errors.
+- Project `exp` of a univariate Gaussian directly onto its exact Gaussian in log coordinates
+  under `VariationalForm`, without numerical optimization.
+- Return a Gaussian message's natural-gradient site directly when its cavity is in the same
+  Gaussian family, without allocating packed natural parameters or computing cavity moments.
+
 ## [1.2.1]
 
 ### Fixed
@@ -200,7 +214,7 @@ The first release: the Delta node, a deterministic function of its inputs, under
 [ReactiveMP](https://github.com/ReactiveBayes/ReactiveMP.jl) repository, whose history this
 repository keeps.
 
-[Unreleased]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.2.1...HEAD
 [1.1.1]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/releases/tag/v1.0.0

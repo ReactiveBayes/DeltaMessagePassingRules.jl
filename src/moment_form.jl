@@ -38,7 +38,7 @@ struct MomentForm{T <: Real, B}
     function MomentForm(tol::T, maxiters::Integer, nomode::Symbol = :project, points::Integer = 20, backend = nothing) where {T <: Real}
         nomode ∈ (:project, :leave) || throw(ArgumentError("`nomode` is `:project` or `:leave`, got `:$(nomode)`"))
         points > 0 || throw(ArgumentError("`points` is positive, got $(points)"))
-        backend = something(backend, EA.GaussHermite(points))
+        backend = @something backend EA.GaussHermite(points)
         return new{T, typeof(backend)}(tol, Int(maxiters), nomode, Int(points), backend)
     end
 end

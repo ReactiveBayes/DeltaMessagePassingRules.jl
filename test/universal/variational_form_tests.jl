@@ -72,3 +72,28 @@ end
     @test mean(coarse.distribution) ≈ mean(fine.distribution) rtol = 1.0e-2
     @test mean(coarse.distribution) != mean(fine.distribution)
 end
+
+@testitem "variational_form: exp of a Gaussian is exact in log coordinates" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily
+    import DeltaMessagePassingRules: PushforwardMessage, VariationalForm, variational_form
+    import ExpectationApproximations as EA
+
+    # A numerical backend cannot be used: the projection is already known exactly.
+    struct NoQuadrature end
+    for m in (-3.0, 0.3, 5.0), v in (0.01, 0.5, 3.0), nomode in (:project, :leave)
+        input = NormalMeanVariance(m, v)
+        result = variational_form(VariationalForm(; backend = NoQuadrature(), nomode), PushforwardMessage(exp, (input,)), exp(m + 1))
+        @test result.converged && result.iterations == 0 && result.logZ == 0
+        @test result.method === :variational && result.mode ≈ exp(m)
+        @test result.distribution isa EA.TransformedGaussian
+        @test mean(result.distribution.gaussian) == m && var(result.distribution.gaussian) ≈ v
+        @test logpdf(result.distribution, exp(m + 0.2)) ≈ logpdf(LogNormal(m, sqrt(v)), exp(m + 0.2))
+    end
+    # The shortcut applies to the message alone; a product must incorporate its other factors.
+    message = PushforwardMessage(exp, (NormalMeanVariance(0.3, 0.5),))
+    product = ProductOf(message, Gamma(11.0, 0.25))
+    projected = variational_form(VariationalForm(), product)
+    reference = EA.gaussian_variational(x -> logpdf(product, x), exp(0.3), EA.Positive())
+    @test mean(projected.distribution.gaussian) ≈ mean(reference.distribution.gaussian)
+    @test projected.logZ ≈ reference.logZ
+end

@@ -16,6 +16,8 @@ whose cavity is in no family with sites.
   does not change;
 - a product with a finite discrete factor, such as a categorical, is normalised exactly over its
   support;
+- a [`PushforwardMessage`](@ref) through `exp` of a univariate Gaussian is already Gaussian in
+  log coordinates and is returned in that representation without optimization;
 - any other product is replaced by `ExpectationApproximations.gaussian_variational` in the
   unconstrained coordinates of its domain. On the real line this is ExponentialFamily's
   `NormalMeanVariance` or `MvNormalMeanCovariance`, and on any other domain an
@@ -66,7 +68,7 @@ function continuous_form(form::VariationalForm, density, parts, previous)
     logp = x -> all(part -> insupport(part, x), parts) ? logpdf(density, x) : -Inf
     x0 = form_start(form, logp, domain, parts, previous)
     isnothing(x0) && return unprojected(density, previous)
-    backend = something(form.backend, EA.EADefault())
+    backend = something(form.backend, DEFAULT_EXPECTATION_BACKEND)
     result = try
         EA.gaussian_variational(logp, x0, domain; backend, tol = form.tol, maxiters = form.maxiters)
     catch error

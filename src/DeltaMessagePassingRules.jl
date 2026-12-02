@@ -57,6 +57,10 @@ export CVIProjection, CVISamplingStrategy, FullSampling, MeanBased, ProposalDist
 
 const EA = ExpectationApproximations
 
+# The default quadrature rules are independent of a message. Keep their nodes and weights once;
+# a backend supplied by the caller still takes precedence.
+const DEFAULT_EXPECTATION_BACKEND = EA.EADefault()
+
 include("node.jl")
 include("approximate.jl")
 include("rules/gaussian.jl")

@@ -406,3 +406,31 @@ end
     @test mean(qa) ≈ ma atol = 1.0e-4
     @test var(qa) ≈ va rtol = 1.0e-3
 end
+
+@testitem "PushforwardMessage: domain queries reuse the density's monotonicity analysis" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, ForwardDiff
+    import DeltaMessagePassingRules: PushforwardMessage
+    import ExpectationApproximations as EA
+
+    calls = Ref(0)
+    counted(f) = x -> begin
+        x isa ForwardDiff.Dual && (calls[] += 1)
+        f(x)
+    end
+    for (f, expected) in ((exp, EA.Positive()), (abs2, nothing))
+        message = PushforwardMessage(counted(f), (NormalMeanVariance(0.0, 1.0),))
+        @test calls[] > 0
+        calls[] = 0
+        for _ in 1:3
+            @test EA.domain(message) == expected
+        end
+        @test calls[] == 0
+    end
+
+    # An error in the analysis is still deferred until the density or domain is requested.
+    struct UnsupportedDomain <: ContinuousUnivariateDistribution end
+    EA.domain(::UnsupportedDomain) = error("unsupported domain")
+    message = PushforwardMessage(exp, (UnsupportedDomain(),))
+    @test_throws "unsupported domain" logpdf(message, 1.0)
+    @test_throws "unsupported domain" EA.domain(message)
+end

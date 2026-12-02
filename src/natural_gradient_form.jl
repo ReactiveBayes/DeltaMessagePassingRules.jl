@@ -83,7 +83,7 @@ const TARGET_GAUSS_HERMITE = EA.GaussHermite(16)
 const TARGET_UNCONSTRAINED = EA.UnconstrainedLegendre()
 
 prepare_target(backend, q) = prepare_expectation(backend, q)
-prepare_target(::Nothing, q) = prepare_expectation(EA.EADefault(), q)
+prepare_target(::Nothing, q) = prepare_expectation(DEFAULT_EXPECTATION_BACKEND, q)
 prepare_target(::Nothing, q::GaussianMessage) = prepare_expectation(TARGET_GAUSS_HERMITE, q)
 prepare_target(::Nothing, q::UnivariateNormalDistributionsFamily) =
     prepare_expectation(TARGET_UNCONSTRAINED, Normal(mean(q), std(q)))
@@ -386,6 +386,12 @@ part of the step does, the site does not move, with a zero velocity and `converg
 function site(form::NaturalGradientForm, message, cavity, previous = nothing)
     message isa PointMass && return (; site = message, outcome = (; method = :closed_form))
     closed = is_closed_form(message)
+    if closed && (
+            (message isa UnivariateNormalDistributionsFamily && cavity isa UnivariateNormalDistributionsFamily) ||
+                (message isa MultivariateNormalDistributionsFamily && cavity isa MultivariateNormalDistributionsFamily)
+        )
+        return (; site = message, outcome = (; method = :closed_form))
+    end
     if ismissing(cavity)
         closed && return (; site = site_representation(message), outcome = (; method = :closed_form))
         return (; site = message, outcome = (; method = :waiting))
