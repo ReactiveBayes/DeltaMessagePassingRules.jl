@@ -125,21 +125,25 @@ Under a [`NaturalGradientForm`](@ref), the site takes a step towards the natural
 of the log-density `logpdf(message, z)`, which is:
 
 - with one random input that is a proper distribution over numbers, and `f` strictly monotone over
-  it, the exact density of the pushforward, `log c(x) - log |f'(x)|` at `x = f⁻¹(z)`, with `f`
-  inverted by bisection. A log-normal through `exp` is an example. Here `f` counts as monotone if
-  its derivative has one sign over the median of the input ± 8 standard deviations, both measured
-  in the unconstrained coordinate of the input's domain;
+  it, the exact density of the pushforward, `log c(x) - log |f'(x)|` at `x = f⁻¹(z)`. A log-normal
+  through `exp` is an example. `f` is inverted by its inverse where InverseFunctions knows one and
+  the input is the only one, as `log` for `exp`, and by bisection otherwise. Here `f` counts as
+  monotone if its derivative has one sign over the median of the input ± 8 standard deviations,
+  both measured in the unconstrained coordinate of the input's domain;
 - otherwise the density of the moment-matched Gaussian of the pushforward, computed by `backend`
   over the inputs (`nothing` means `ExpectationApproximations.EADefault()`). This is exact when
   `f` is linear.
+
+The density is prepared once, when the message is made, and every evaluation reuses it.
 """
-struct PushforwardMessage{F, I, B}
+struct PushforwardMessage{F, I, B, D}
     f::F
     inputs::I
     backend::B
+    density::D
 end
 
-PushforwardMessage(f, inputs) = PushforwardMessage(f, inputs, nothing)
+PushforwardMessage(f, inputs, backend = nothing) = PushforwardMessage(f, inputs, backend, prepare_log_density(f, inputs, backend))
 
 is_closed_form(::PushforwardMessage) = false
 
@@ -149,16 +153,36 @@ BayesBase.insupport(::PushforwardMessage, z) = true
 # is not zero, as it can be at zero, `exp`'s
 pushed_mean(message::PushforwardMessage) = message.f(map(input_start, message.inputs)...)
 pushed_mean(part) = nothing
-BayesBase.logpdf(message::PushforwardMessage, z) = log_density_function(message)(z)
+BayesBase.logpdf(message::PushforwardMessage, z) = message.density(z)
+log_density_function(message::PushforwardMessage) = message.density
 
-# The pushforward's log-density, prepared once: through the inverse of a monotone function of a
-# single input, in the unconstrained coordinate of the input's domain, or of its moment-matched
-# Gaussian
-function log_density_function(message::PushforwardMessage)
-    inputs = message.inputs
-    monotone = monotone_pushforward(message)
+# The pushforward's log-density, prepared once for its message: through the inverse of a monotone
+# function of a single input, or of its moment-matched Gaussian. A density that cannot be prepared
+# fails where it is evaluated, as a message that is never evaluated, under a cavity form, does not
+function prepare_log_density(f, inputs, backend)
+    return try
+        log_density(f, inputs, backend)
+    catch error
+        error isa InterruptException && rethrow()
+        UnpreparedDensity(error)
+    end
+end
+
+struct UnpreparedDensity{E}
+    error::E
+end
+
+(density::UnpreparedDensity)(z) = throw(density.error)
+
+function log_density(f, inputs, backend)
+    monotone = monotone_pushforward(f, inputs)
     if !isnothing(monotone)
-        (; input, f, domain, g, u0, s) = monotone
+        (; input, domain, g, u0, s) = monotone
+        h = monotone.f
+        if length(inputs) == 1
+            inverse = InverseFunctions.inverse(f)
+            inverse isa InverseFunctions.NoInverse || return inverse_log_density(input, f, inverse, EA.endpoints(domain), image(f, EA.endpoints(domain)))
+        end
         return function (z)
             u = invert_monotone(g, plain_value(z), u0, s)
             isnothing(u) && return -Inf
@@ -168,25 +192,55 @@ function log_density_function(message::PushforwardMessage)
                 u = u + (z - g(u)) / ForwardDiff.derivative(g, u)
             end
             x = EA.forward(domain, u)
-            return logpdf(input, x) - log(abs(ForwardDiff.derivative(f, x)))
+            return logpdf(input, x) - log(abs(ForwardDiff.derivative(h, x)))
         end
     end
     all(is_proper_message, inputs) || return z -> NaN
-    backend = something(message.backend, EA.EADefault())
-    m, V = EA.mean_cov(backend, x -> message.f(x...), FactorizedJoint(inputs))
+    m, V = EA.mean_cov(something(backend, EA.EADefault()), x -> f(x...), FactorizedJoint(inputs))
     gaussian = m isa Real ? NormalMeanVariance(m, V) : MvNormalMeanCovariance(m, V)
     return z -> logpdf(gaussian, z)
+end
+
+# Through the inverse of `f` that InverseFunctions knows: `-Inf` outside the range of `f`, whose ends
+# are `bounds` where they are known, where the inverse is not defined, or where it falls outside the
+# input's domain, whose ends are `ends`
+function inverse_log_density(input, f, inverse, ends, bounds)
+    return function (z)
+        isnothing(bounds) || bounds[1] < z < bounds[2] || return -Inf
+        x = try
+            inverse(z)
+        catch error
+            error isa DomainError || rethrow()
+            return -Inf
+        end
+        isfinite(x) || return -Inf
+        isnothing(ends) || ends[1] < x < ends[2] || return -Inf
+        return logpdf(input, x) - log(abs(ForwardDiff.derivative(f, x)))
+    end
+end
+
+# The image of a domain with ends `ends` under a monotone `f`, `nothing` where it is not known
+function image(f, ends)
+    isnothing(ends) && return nothing
+    values = try
+        map(f, ends)
+    catch error
+        error isa Union{MethodError, DomainError, ArgumentError} || rethrow()
+        return nothing
+    end
+    any(isnan, values) && return nothing
+    return minmax(values...)
 end
 
 # One random input that is a proper distribution over numbers, through a function monotone over
 # it: the input, the function of it, its domain, the function of its unconstrained coordinate, and
 # where that lies; `nothing` otherwise
-function monotone_pushforward(message::PushforwardMessage)
-    inputs = message.inputs
+monotone_pushforward(message::PushforwardMessage) = monotone_pushforward(message.f, message.inputs)
+function monotone_pushforward(fn, inputs)
     free = Tuple(i for i in eachindex(inputs) if !(inputs[i] isa PointMass))
     (length(free) == 1 && inputs[only(free)] isa ContinuousUnivariateDistribution && is_proper_message(inputs[only(free)])) || return nothing
     input = inputs[only(free)]
-    f = x -> message.f(map(i -> i in free ? x : mean(inputs[i]), Tuple(eachindex(inputs)))...)
+    f = x -> fn(map(i -> i in free ? x : mean(inputs[i]), Tuple(eachindex(inputs)))...)
     domain = something(EA.domain(input), EA.RealLine())
     g = u -> f(EA.forward(domain, u))
     u0, s = unconstrained_location_scale(input, domain)

@@ -148,6 +148,55 @@ end
     @test insupport(sum_of_two, 2.5)
 end
 
+@testitem "PushforwardMessage: the density prepared once, through a known inverse" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, ForwardDiff
+    import DeltaMessagePassingRules: PushforwardMessage, same_message
+    using LogExpFunctions: logistic, logit
+
+    # `exp` and `logistic` are inverted by `log` and `logit`: the log-normal and logit-normal
+    # densities, also with derivatives, which the projections take
+    lognormal = PushforwardMessage(exp, (NormalMeanVariance(0.3, 0.5),))
+    logitnormal(z) = logpdf(Normal(0.3, sqrt(0.5)), logit(z)) - log(z * (1 - z))
+    logistic_normal = PushforwardMessage(logistic, (NormalMeanVariance(0.3, 0.5),))
+    for z in (0.05, 0.5, 0.95)
+        @test logpdf(logistic_normal, z) ≈ logitnormal(z) rtol = 1.0e-12
+        @test ForwardDiff.derivative(z -> logpdf(logistic_normal, z), z) ≈ ForwardDiff.derivative(logitnormal, z) rtol = 1.0e-10
+    end
+    for z in (0.1, 1.0, 4.0)
+        @test ForwardDiff.derivative(z -> logpdf(lognormal, z), z) ≈ ForwardDiff.derivative(z -> logpdf(LogNormal(0.3, sqrt(0.5)), z), z) rtol = 1.0e-10
+    end
+    # outside the range of the function, or where its inverse is not finite
+    @test logpdf(lognormal, 0.0) == -Inf && logpdf(logistic_normal, 1.5) == -Inf && logpdf(logistic_normal, 1.0) == -Inf
+    # `sqrt` of an input on the positive half-line: its inverse squares any number, and a negative
+    # one is outside the range of `sqrt`
+    root = PushforwardMessage(sqrt, (GammaShapeRate(2.0, 1.0),))
+    @test logpdf(root, -0.5) == -Inf
+    @test logpdf(root, 0.5) ≈ logpdf(Gamma(2.0, 1.0), 0.25) + log(2 * 0.5) rtol = 1.0e-12
+
+    # prepared once: an evaluation only evaluates the prepared density
+    logpdf(lognormal, 1.0)
+    allocations(message, z) = @allocated logpdf(message, z)
+    allocations(lognormal, 1.0)
+    @test allocations(lognormal, 1.0) == 0
+    # and compared by its function and inputs, as before
+    @test same_message(lognormal, PushforwardMessage(exp, (NormalMeanVariance(0.3, 0.5),)))
+
+    # a density that cannot be prepared fails where it is evaluated, not where the message is made
+    struct Unsupported <: ContinuousUnivariateDistribution end
+    DeltaMessagePassingRules.is_proper_message(::Unsupported) = true
+    failing = PushforwardMessage(+, (Unsupported(), NormalMeanVariance(0.0, 1.0)))
+    @test_throws Exception logpdf(failing, 0.0)
+
+    # the image of a domain, unknown where the function fails or is not a number at its ends, and
+    # an inverse that is not defined at a point, outside an unknown range
+    @test DeltaMessagePassingRules.image(exp, (-Inf, Inf)) == (0.0, Inf)
+    @test isnothing(DeltaMessagePassingRules.image(exp, nothing))
+    @test isnothing(DeltaMessagePassingRules.image(x -> throw(DomainError(x)), (0.0, 1.0)))
+    @test isnothing(DeltaMessagePassingRules.image(x -> NaN, (0.0, 1.0)))
+    @test DeltaMessagePassingRules.inverse_log_density(Normal(), exp, log, nothing, nothing)(-1.0) == -Inf
+    @test DeltaMessagePassingRules.inverse_log_density(Normal(), exp, z -> Inf, nothing, nothing)(1.0) == -Inf
+end
+
 @testitem "site: NaturalGradientForm, its cases" tags = [:universal] begin
     using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily
     using MessagePassingRulesBase: NodeFunctionLogPdf

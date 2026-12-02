@@ -4,6 +4,18 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1]
+
+### Fixed
+
+- A `PushforwardMessage` prepares its log-density once, when it is made, instead of on every
+  evaluation, and inverts a function that InverseFunctions knows an inverse of, such as `exp` or
+  `logistic`, directly instead of by bisection. Each evaluation repeated the test for monotonicity
+  and the bisection, so the projections of a variable such as `λ := exp(z)` evaluated thousands of
+  times per message were slow: on a Poisson regression with 5190 observations, an iteration of
+  `NaturalGradientPropagation()` is about nine times faster, with the same result. InverseFunctions
+  is a new dependency.
+
 ## [1.2.0]
 
 ### Added
