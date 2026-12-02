@@ -1,0 +1,310 @@
+{
+  "date": "2026-12-03",
+  "scope": "Ideas 1-8; reactive architecture/fusion (9) and batching (10) excluded.",
+  "production_commit": "c292ccb4cd1432a2fa7ba01cf9c1371cd7362b80",
+  "baseline_commit": "01677aa",
+  "environment": {
+    "julia": "1.13.4",
+    "RxInfer": "6.2.0",
+    "ReactiveMP": "7.1.1",
+    "DeltaMessagePassingRules_baseline": "1.2.1",
+    "ExpectationApproximations": "1.0.0",
+    "ClosedFormExpectations": "1.0.0",
+    "julia_threads": 1,
+    "blas_threads": 6
+  },
+  "methodology": {
+    "observations": 5190,
+    "coefficients": 13,
+    "report": false,
+    "returnvars": [
+      "beta KeepLast",
+      "z KeepLast"
+    ],
+    "timing": "Wall-clock seconds including graph construction; startup and explicit warmup excluded. GC before each timed fit. No concurrent benchmark processes. Repeated samples are listed; timing variability is material.",
+    "cumulative_series_note": "Early cumulative measurements use isolated prototype copies; committed-code confirmation runs are separate. Do not add reductions across rows. Microbenchmarks use BenchmarkTools medians with 1000 or 2000 samples, evals=1."
+  },
+  "findings": [
+    "The expensive lambda projections are raw exp(Normal) cavities needed by compute_site!, not unused marginal projections of Pushforward(exp) * Gamma.",
+    "exp(Normal) already has an exact Gaussian representation in log coordinates; the guarded shortcut avoids numerical optimization.",
+    "Monotonicity scans 65 derivative points on this version, once at construction and formerly on every domain query. Construction retains its scan; domain queries reuse the analysis.",
+    "Same-family Gaussian sites can return their closed-form message without packing natural parameters. This shortcut must not apply across arbitrary families.",
+    "Analytic LogNormal * Gamma projection, generic optimizer improvements, and transformed-moment caching have no additional measured benefit for this report=false workload after the exact cavity shortcut.",
+    "Precision-dot solves are a small independent upstream patch. Controlled repeated trials show 13-15 percent savings; fresh-process ten-iteration samples show only 2.4 percent. Treat this as a variable incremental gain, not a guaranteed percentage.",
+    "Reusing product buffers needs explicit ownership: retained distribution outputs alias reused arrays. The microbenchmark is not an engine-ready replacement.",
+    "Serial equality-cache range bounds gave only a small apparent difference within timing variation. The prototype is not thread-safe and was not integrated.",
+    "An additional known-exp monotonicity trait gave 3.08 versus 3.20 seconds for ten iterations, but no improvement for thirty; not integrated."
+  ],
+  "validation": {
+    "package_tests_passed": 964,
+    "precision_dot_assertions_passed": 36,
+    "committed_strategy_posterior_max_difference_30_iterations": 0.0,
+    "precision_dot_posterior_max_difference_30_iterations": 1.2989609388114332e-13,
+    "formatting": "Runic",
+    "git_diff_check": "passed"
+  },
+  "cumulative_whole_model": {
+    "baseline": {
+      "runs": [
+        {
+          "iterations": 1,
+          "seconds": 1.774296542,
+          "bytes": 1153541088,
+          "gc_seconds": 0.481068457
+        },
+        {
+          "iterations": 10,
+          "seconds": 7.299416583,
+          "bytes": 4757818704,
+          "gc_seconds": 1.163708125
+        },
+        {
+          "iterations": 10,
+          "seconds": 7.3841795,
+          "bytes": 4757818704,
+          "gc_seconds": 1.222373081
+        }
+      ],
+      "mean_10_iterations_seconds": 7.341798041500001
+    },
+    "backend": {
+      "runs": [
+        {
+          "iterations": 1,
+          "seconds": 1.524660917,
+          "bytes": 1132448736,
+          "gc_seconds": 0.320842292
+        },
+        {
+          "iterations": 10,
+          "seconds": 6.125955417,
+          "bytes": 4546897104,
+          "gc_seconds": 1.191176499
+        },
+        {
+          "iterations": 10,
+          "seconds": 6.093286292,
+          "bytes": 4546897104,
+          "gc_seconds": 1.161888711
+        }
+      ],
+      "mean_10_iterations_seconds": 6.1096208545
+    },
+    "three": {
+      "runs": [
+        {
+          "iterations": 1,
+          "seconds": 1.359645875,
+          "bytes": 889952832,
+          "gc_seconds": 0.345919542
+        },
+        {
+          "iterations": 10,
+          "seconds": 4.648618834,
+          "bytes": 2826123120,
+          "gc_seconds": 1.057474999
+        },
+        {
+          "iterations": 10,
+          "seconds": 4.613366375,
+          "bytes": 2826123120,
+          "gc_seconds": 1.011991125
+        }
+      ],
+      "mean_10_iterations_seconds": 4.630992604499999
+    },
+    "three_plus_exact": {
+      "runs": [
+        {
+          "iterations": 1,
+          "seconds": 1.036052709,
+          "bytes": 800971152,
+          "gc_seconds": 0.165313833
+        },
+        {
+          "iterations": 10,
+          "seconds": 3.173142292,
+          "bytes": 1951047600,
+          "gc_seconds": 0.776338792
+        },
+        {
+          "iterations": 10,
+          "seconds": 3.217388625,
+          "bytes": 1951047600,
+          "gc_seconds": 0.800028708
+        },
+        {
+          "iterations": 30,
+          "seconds": 6.791155,
+          "bytes": 4496808240,
+          "gc_seconds": 1.253420458
+        }
+      ],
+      "mean_10_iterations_seconds": 3.1952654584999998
+    },
+    "baseline_30_seconds": 19.581684375
+  },
+  "committed_confirmation": [
+    {
+      "iterations": 10.0,
+      "time": 3.181669375,
+      "bytes": 1952044080.0,
+      "gctime": 0.856215376
+    },
+    {
+      "iterations": 10.0,
+      "time": 3.301263875,
+      "bytes": 1952044080.0,
+      "gctime": 0.809704793
+    },
+    {
+      "iterations": 30.0,
+      "time": 8.312296333,
+      "bytes": 4497804720.0,
+      "gctime": 1.485264207
+    }
+  ],
+  "precision_dot_fresh_process": [
+    {
+      "iterations": 10.0,
+      "time": 3.1874715,
+      "bytes": 1952044080.0,
+      "gctime": 0.917899041
+    },
+    {
+      "iterations": 10.0,
+      "time": 3.138209834,
+      "bytes": 1952044080.0,
+      "gctime": 0.879279208
+    },
+    {
+      "iterations": 30.0,
+      "time": 6.705954084,
+      "bytes": 4497804720.0,
+      "gctime": 1.401239123
+    }
+  ],
+  "precision_dot_controlled": {
+    "10": {
+      "reference_seconds": [
+        3.624922625,
+        3.427724625,
+        3.535684958,
+        3.703268542
+      ],
+      "solve_seconds": [
+        3.498320042,
+        2.951588333,
+        2.968453333,
+        3.109179416
+      ],
+      "reference_median": 3.5803037915,
+      "solve_median": 3.0388163744999996,
+      "median_reduction_percent": 15.124063446390934
+    },
+    "30": {
+      "reference_seconds": [
+        9.077203084,
+        8.384342792
+      ],
+      "solve_seconds": [
+        7.043473084,
+        8.088662084
+      ],
+      "reference_median": 8.730772938000001,
+      "solve_median": 7.566067584,
+      "median_reduction_percent": 13.34023187031601
+    }
+  },
+  "microbenchmarks": {
+    "domain_exp": {
+      "before_ns": 20917,
+      "after_ns": 542
+    },
+    "projections": {
+      "generic_product": {
+        "ns": 51250.0,
+        "bytes": 26368.0,
+        "allocs": 306.0
+      },
+      "analytic_product": {
+        "ns": 291.0,
+        "bytes": 0.0,
+        "allocs": 0.0
+      },
+      "generic_vi": {
+        "ns": 18375.0,
+        "bytes": 13104.0,
+        "allocs": 255.0
+      },
+      "combined_hessian_vi": {
+        "ns": 11625.0,
+        "bytes": 9840.0,
+        "allocs": 146.0
+      },
+      "combined_and_points_vi": {
+        "ns": 12083.5,
+        "bytes": 9504.0,
+        "allocs": 142.0
+      },
+      "same_density_warm_start": {
+        "ns": 6459.0,
+        "bytes": 6496.0,
+        "allocs": 85.0
+      }
+    },
+    "transformed_moments": {
+      "original": {
+        "ns": 100937.5,
+        "bytes": 10000.0,
+        "allocs": 58.0
+      },
+      "cached_backend_and_joint_moments": {
+        "ns": 250.0,
+        "bytes": 960.0,
+        "allocs": 6.0
+      },
+      "analytic_lognormal_moments": {
+        "ns": 41.0,
+        "bytes": 0.0,
+        "allocs": 0.0
+      }
+    },
+    "gaussian_products": {
+      "allocating": {
+        "ns": 83.0,
+        "bytes": 1696.0,
+        "allocs": 4.0
+      },
+      "owned_buffer": {
+        "ns": 42.0,
+        "bytes": 0.0,
+        "allocs": 0.0
+      }
+    },
+    "precision_dot": {
+      "before_ns": 3125,
+      "after_ns": 667,
+      "bytes_before_and_after": 1696
+    }
+  },
+  "equality_range_prototype": {
+    "reference_ten_iteration_seconds": [
+      3.803293875,
+      3.26039575
+    ],
+    "range_ten_iteration_seconds": [
+      3.205190708,
+      3.112772625
+    ],
+    "caveat": "First full-size runs were less well warmed. Earlier committed-equivalent runs were 3.17-3.22 seconds. No reliable incremental saving established. Requires a concurrency-safe design."
+  },
+  "artifacts": {
+    "whole_model_runner": "doctor_visits.jl",
+    "upstream_dot_patch": "precision_dot.patch",
+    "projection_prototypes": "projection_prototypes.jl",
+    "moment_prototypes": "transformed_moment_prototypes.jl",
+    "owned_buffer_prototype": "gaussian_product_prototype.jl",
+    "paired_dot_runner": "precision_dot_comparison.jl"
+  }
+}
