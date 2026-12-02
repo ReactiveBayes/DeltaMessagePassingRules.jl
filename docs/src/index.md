@@ -49,6 +49,8 @@ true
 ## The site
 
 - [The Delta node](@ref delta-node): the node, its algorithm, its rules and their limitations;
+- [The DetLinear node](@ref det-linear): deterministic bilinear affine node `out = dot(w, in) + b`
+  for Gaussian weights and inputs, with closed-form forward, backward and factorized marginal rules;
 - [Projection](@ref delta-projection): the deprecated [`CVIProjection`](@ref), the method for
   messages that are not normal, and its sampling strategies;
 - [Universal inference](@ref delta-universal): a rule fallback and projections for nodes without
