@@ -134,16 +134,17 @@ of the log-density `logpdf(message, z)`, which is:
   over the inputs (`nothing` means `ExpectationApproximations.EADefault()`). This is exact when
   `f` is linear.
 
-The density is prepared once, when the message is made, and every evaluation reuses it.
+The density is prepared at its first evaluation, and later evaluations reuse it. A message whose
+density is never evaluated, as under a cavity form, does not prepare it.
 """
-struct PushforwardMessage{F, I, B, D}
+struct PushforwardMessage{F, I, B}
     f::F
     inputs::I
     backend::B
-    density::D
+    density::Base.RefValue{Any}
 end
 
-PushforwardMessage(f, inputs, backend = nothing) = PushforwardMessage(f, inputs, backend, prepare_log_density(f, inputs, backend))
+PushforwardMessage(f, inputs, backend = nothing) = PushforwardMessage(f, inputs, backend, Ref{Any}(nothing))
 
 is_closed_form(::PushforwardMessage) = false
 
@@ -153,27 +154,21 @@ BayesBase.insupport(::PushforwardMessage, z) = true
 # is not zero, as it can be at zero, `exp`'s
 pushed_mean(message::PushforwardMessage) = message.f(map(input_start, message.inputs)...)
 pushed_mean(part) = nothing
-BayesBase.logpdf(message::PushforwardMessage, z) = message.density(z)
-log_density_function(message::PushforwardMessage) = message.density
+# The prepared density is of a type known only once it is prepared: its value is converted to the
+# number type of `z`, so that a sum of evaluations stays of one type
+BayesBase.logpdf(message::PushforwardMessage, z) = convert(promote_type(Float64, eltype(z)), prepared_density(message)(z))
+log_density_function(message::PushforwardMessage) = Base.Fix1(logpdf, message)
 
-# The pushforward's log-density, prepared once for its message: through the inverse of a monotone
-# function of a single input, or of its moment-matched Gaussian. A density that cannot be prepared
-# fails where it is evaluated, as a message that is never evaluated, under a cavity form, does not
-function prepare_log_density(f, inputs, backend)
-    return try
-        log_density(f, inputs, backend)
-    catch error
-        error isa InterruptException && rethrow()
-        UnpreparedDensity(error)
-    end
+function prepared_density(message::PushforwardMessage)
+    density = message.density[]
+    isnothing(density) || return density
+    density = log_density(message.f, message.inputs, message.backend)
+    message.density[] = density
+    return density
 end
 
-struct UnpreparedDensity{E}
-    error::E
-end
-
-(density::UnpreparedDensity)(z) = throw(density.error)
-
+# The pushforward's log-density: through the inverse of a monotone function of a single input, or
+# of its moment-matched Gaussian
 function log_density(f, inputs, backend)
     monotone = monotone_pushforward(f, inputs)
     if !isnothing(monotone)

@@ -173,19 +173,34 @@ end
     @test logpdf(root, -0.5) == -Inf
     @test logpdf(root, 0.5) ≈ logpdf(Gamma(2.0, 1.0), 0.25) + log(2 * 0.5) rtol = 1.0e-12
 
-    # prepared once: an evaluation only evaluates the prepared density
-    logpdf(lognormal, 1.0)
+    # prepared at the first evaluation, not when the message is made, and then reused: an evaluation
+    # only evaluates the prepared density, of a type known once it is prepared
+    fresh = PushforwardMessage(exp, (NormalMeanVariance(0.3, 0.5),))
+    @test isnothing(fresh.density[])
+    logpdf(fresh, 1.0)
+    prepared = fresh.density[]
+    @test !isnothing(prepared) && (logpdf(fresh, 2.0); fresh.density[] === prepared)
     allocations(message, z) = @allocated logpdf(message, z)
-    allocations(lognormal, 1.0)
-    @test allocations(lognormal, 1.0) == 0
+    allocations(fresh, 1.0)
+    @test allocations(fresh, 1.0) <= 32
+    @test logpdf(fresh, 1.0) isa Float64 && ForwardDiff.derivative(z -> logpdf(fresh, z), 1.0) isa Float64
     # and compared by its function and inputs, as before
-    @test same_message(lognormal, PushforwardMessage(exp, (NormalMeanVariance(0.3, 0.5),)))
+    @test same_message(lognormal, fresh)
 
     # a density that cannot be prepared fails where it is evaluated, not where the message is made
     struct Unsupported <: ContinuousUnivariateDistribution end
     DeltaMessagePassingRules.is_proper_message(::Unsupported) = true
     failing = PushforwardMessage(+, (Unsupported(), NormalMeanVariance(0.0, 1.0)))
     @test_throws Exception logpdf(failing, 0.0)
+
+    # the image of a domain, unknown where the function fails or is not a number at its ends, and
+    # an inverse that is not defined at a point, outside an unknown range
+    @test DeltaMessagePassingRules.image(exp, (-Inf, Inf)) == (0.0, Inf)
+    @test isnothing(DeltaMessagePassingRules.image(exp, nothing))
+    @test isnothing(DeltaMessagePassingRules.image(x -> throw(DomainError(x)), (0.0, 1.0)))
+    @test isnothing(DeltaMessagePassingRules.image(x -> NaN, (0.0, 1.0)))
+    @test DeltaMessagePassingRules.inverse_log_density(Normal(), exp, log, nothing, nothing)(-1.0) == -Inf
+    @test DeltaMessagePassingRules.inverse_log_density(Normal(), exp, z -> Inf, nothing, nothing)(1.0) == -Inf
 end
 
 @testitem "site: NaturalGradientForm, its cases" tags = [:universal] begin
