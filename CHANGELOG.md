@@ -4,14 +4,7 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.0]
-
-### Added
-
-- `DetLinear`, a deterministic bilinear affine node, `out = dot(w, in) + b`, with no transition
-  noise: an exact moment-matched rule towards `out` and closed-form quadratic pullbacks towards
-  `in`, `w` and `b`, for linear layers of Bayesian neural networks and bilinear latent-factor
-  models. The documentation page "The DetLinear node" describes it.
+## [1.2.1]
 
 ### Fixed
 
@@ -22,6 +15,26 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
   times per message were slow: on a Poisson regression with 5190 observations, an iteration of
   `NaturalGradientPropagation()` is about nine times faster, with the same result. InverseFunctions
   is a new dependency.
+
+## [1.2.0]
+
+### Added
+
+- `DetLinear` (exported), a deterministic bilinear affine node `out = dot(w, in) + b` with no
+  additive transition noise, running under `DefaultAlgorithm` with interfaces `out`, `w`, `b` and
+  `in` (where `w` is a multivariate Gaussian, `b` and `out` are univariate Gaussians, and `in` is a
+  multivariate Gaussian or an observed `PointMass` vector):
+  - Forward message rule towards `:out`: exact moment-matched Gaussian of `wᵀ in + b` given `q(w)`,
+    `q(b)` and `m(in)`, with variance `μ_wᵀ Σ_h μ_w + μ_hᵀ Σ_w μ_h + tr(Σ_w Σ_h) + v_b` (simplifying
+    to `xᵀ Σ_w x + v_b` when `m(in)` is a `PointMass`).
+  - Backward message rules towards `:in`, `:w` and `:b`: closed-form quadratic pullback of the
+    Gaussian site `m(out)` in expectation over the other inputs' marginals, returning flat
+    zero-precision messages when `m(out)` is flat and clamping negative precisions on `m(out)` to
+    zero to keep precision matrices positive semidefinite.
+  - Marginal update rule for `(:w, :b, :in)`: returns a `FactorizedCluster` of the fixed-point
+    mean-field marginals `q(w)q(b)q(in)` (preserving `PointMass` on `in` when observed), matching
+    the backward rules' factorization for the Bethe free energy without forming a joint matrix.
+  - New documentation page "The DetLinear node" describing the node, its rules and limitations.
 
 ## [1.1.1]
 
@@ -187,5 +200,7 @@ The first release: the Delta node, a deterministic function of its inputs, under
 [ReactiveMP](https://github.com/ReactiveBayes/ReactiveMP.jl) repository, whose history this
 repository keeps.
 
-[Unreleased]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/releases/tag/v1.0.0

@@ -5,3 +5,5 @@ docs/build/
 *.jl.*.cov
 *.jl.mem
 lcov.info
+# Benchmark results
+benchmark/results/
