@@ -403,3 +403,20 @@ end
     @test first(unwrap_outcome(call_energy_fallback(ExpectationRuleFallback(LaplaceForm()), Observation, nothing, ctx, args))) ≈
         first(unwrap_outcome(cavity_energy(LaplaceForm(), Observation, ctx, args)))
 end
+
+@testitem "site: Gaussian messages in their cavity's family need no parameter packing" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, ExponentialFamily, LinearAlgebra
+    import DeltaMessagePassingRules: NaturalGradientForm, site
+
+    form = NaturalGradientForm()
+    message = MvNormalWeightedMeanPrecision(ones(13), Matrix{Float64}(I, 13, 13))
+    for precision in (1.0, 0.0, -1.0)
+        cavity = MvNormalWeightedMeanPrecision(zeros(13), precision * Matrix{Float64}(I, 13, 13))
+        result = site(form, message, cavity)
+        @test result.site === message && result.outcome.method === :closed_form
+    end
+    cavity = MvNormalMeanCovariance(zeros(13), Matrix{Float64}(I, 13, 13))
+    allocations(message, cavity) = @allocated site(form, message, cavity)
+    allocations(message, cavity)
+    @test allocations(message, cavity) == 0
+end

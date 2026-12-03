@@ -5,8 +5,11 @@ using BayesBase
 using BenchmarkTools
 using Distributions
 using ExponentialFamily
+using LinearAlgebra
 using LogExpFunctions: logistic
-import DeltaMessagePassingRules: PushforwardMessage, VariationalForm, variational_form
+import DeltaMessagePassingRules: PushforwardMessage, VariationalForm, variational_form, NaturalGradientForm, site
+
+const EA = DeltaMessagePassingRules.EA
 
 const SUITE = BenchmarkGroup()
 
@@ -25,6 +28,9 @@ SUITE["pushforward"]["logpdf, abs2"] = @benchmarkable logpdf($square, 0.8)
 
 # Making a message, which prepares its density
 SUITE["pushforward"]["make, exp"] = @benchmarkable PushforwardMessage(exp, $((input,)))
+SUITE["pushforward"]["domain, exp"] = @benchmarkable EA.domain($lognormal)
+SUITE["pushforward"]["domain, abs2"] = @benchmarkable EA.domain($square)
+SUITE["pushforward"]["make and domain, exp"] = @benchmarkable EA.domain(PushforwardMessage(exp, $((input,))))
 
 # The projection of a cavity that is a pushforward, as for `λ := exp(z)` under
 # `NaturalGradientPropagation()`, which projects one per observation and iteration
@@ -33,3 +39,13 @@ SUITE["projection"]["variational, exp"] = @benchmarkable variational_form($form,
 SUITE["projection"]["variational, logistic"] = @benchmarkable variational_form($form, $logitnormal)
 # as the engine meets them: a new message each time, which prepares its density when it is made
 SUITE["projection"]["variational, new message, exp"] = @benchmarkable variational_form($form, PushforwardMessage(exp, $((input,))))
+
+const lognormal_gamma = ProductOf(lognormal, GammaShapeRate(11.0, 4.0))
+const explicit_backend_form = VariationalForm(backend = EA.EADefault())
+SUITE["projection"]["variational, exp times Gamma"] = @benchmarkable variational_form($form, $lognormal_gamma)
+SUITE["projection"]["variational, supplied backend"] = @benchmarkable variational_form($explicit_backend_form, $lognormal_gamma)
+
+const gaussian_site = MvNormalWeightedMeanPrecision(ones(13), Matrix{Float64}(I, 13, 13))
+const gaussian_cavity = MvNormalMeanCovariance(zeros(13), Matrix{Float64}(I, 13, 13))
+const site_form = NaturalGradientForm()
+SUITE["site"]["closed Gaussian, 13 dimensions"] = @benchmarkable site($site_form, $gaussian_site, $gaussian_cavity)

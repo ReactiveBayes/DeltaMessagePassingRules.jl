@@ -62,6 +62,19 @@ NaturalGradientForm(; alpha::Real = 0.5, beta::Real = 0.2, max_step::Real = Inf,
 # The free energy at a fixed point is Bethe's with the average energies, not expectation propagation's
 default_energy(::NaturalGradientForm) = :average
 
+# Natural-gradient propagation evaluates `TiltedJointMessage` through `logpdf` alone, which
+# integrates any proper closed-form message (including discrete distributions like Bernoulli /
+# Categorical via exact summation, Gamma, Beta, Gaussians, etc.) with `EA.tilted_mean_cov`,
+# and improper Gaussians or raw densities by Laplace's method.
+joint_inputs_message(::NaturalGradientForm, inputs) =
+    any(input -> !isnothing(input) && !(input isa PointMass), inputs) && (
+        all(input -> isnothing(input) || input isa PointMass || (is_closed_form(input) && is_proper_message(input)), inputs) ||
+        all(input -> isnothing(input) || input isa Union{PointMass, GaussianMessage} || !is_closed_form(input), inputs)
+    )
+
+propagation_fallback_hint(::NaturalGradientForm) =
+    "Declare an explicit mean-field factorization in `@constraints` for this node (or provide a custom rule)."
+
 Base.show(io::IO, form::NaturalGradientForm) =
     print(io, "NaturalGradientForm(alpha = ", form.alpha, ", beta = ", form.beta, ", max_step = ", form.max_step, ", tol = ", form.tol, ")")
 
@@ -83,7 +96,7 @@ const TARGET_GAUSS_HERMITE = EA.GaussHermite(16)
 const TARGET_UNCONSTRAINED = EA.UnconstrainedLegendre()
 
 prepare_target(backend, q) = prepare_expectation(backend, q)
-prepare_target(::Nothing, q) = prepare_expectation(EA.EADefault(), q)
+prepare_target(::Nothing, q) = prepare_expectation(DEFAULT_EXPECTATION_BACKEND, q)
 prepare_target(::Nothing, q::GaussianMessage) = prepare_expectation(TARGET_GAUSS_HERMITE, q)
 prepare_target(::Nothing, q::UnivariateNormalDistributionsFamily) =
     prepare_expectation(TARGET_UNCONSTRAINED, Normal(mean(q), std(q)))
@@ -386,6 +399,12 @@ part of the step does, the site does not move, with a zero velocity and `converg
 function site(form::NaturalGradientForm, message, cavity, previous = nothing)
     message isa PointMass && return (; site = message, outcome = (; method = :closed_form))
     closed = is_closed_form(message)
+    if closed && (
+            (message isa UnivariateNormalDistributionsFamily && cavity isa UnivariateNormalDistributionsFamily) ||
+                (message isa MultivariateNormalDistributionsFamily && cavity isa MultivariateNormalDistributionsFamily)
+        )
+        return (; site = message, outcome = (; method = :closed_form))
+    end
     if ismissing(cavity)
         closed && return (; site = site_representation(message), outcome = (; method = :closed_form))
         return (; site = message, outcome = (; method = :waiting))

@@ -51,9 +51,13 @@ function site(form, message, cavity, previous = nothing)
     ismissing(cavity) && return (; site = message, outcome = (; method = :waiting))
     cavity = seed_cavity(cavity)
     cavity isa GaussianMessage || return (; site = message, outcome = (; method = :passed))
+    return _project_cavity_site(form, message, cavity, previous)
+end
+
+function _project_cavity_site(form, message, cavity, previous)
     ξ, W = weightedmean_precision(cavity)
     logp = x -> insupport(message, x) ? logpdf(message, x) + gaussian_logkernel(ξ, W, x) : -Inf
-    x0 = something(previous, kernel_start(ξ, W))
+    x0 = @something previous kernel_start(ξ, W)
     result = cavity_projection(form, logp, x0)
     usable_projection(result, logp) || return failed_site(message, result, previous)
     ξq, Wq = natural_parameters(result.distribution)
@@ -134,16 +138,23 @@ of the log-density `logpdf(message, z)`, which is:
   over the inputs (`nothing` means `ExpectationApproximations.EADefault()`). This is exact when
   `f` is linear.
 
-The density is prepared once, when the message is made, and every evaluation reuses it.
+The density and its monotonicity analysis are prepared once, when the message is made, and
+density evaluations and domain queries reuse them.
 """
-struct PushforwardMessage{F, I, B, D}
+struct PushforwardMessage{F, I, B, D, M}
     f::F
     inputs::I
     backend::B
     density::D
+    monotone::M
 end
 
-PushforwardMessage(f, inputs, backend = nothing) = PushforwardMessage(f, inputs, backend, prepare_log_density(f, inputs, backend))
+function PushforwardMessage(f, inputs, backend = nothing)
+    monotone = prepare_monotone(f, inputs)
+    return PushforwardMessage(f, inputs, backend, prepare_log_density(f, inputs, backend, monotone), monotone)
+end
+
+PushforwardMessage(f, inputs, backend, density) = PushforwardMessage(f, inputs, backend, density, prepare_monotone(f, inputs))
 
 is_closed_form(::PushforwardMessage) = false
 
@@ -159,9 +170,19 @@ log_density_function(message::PushforwardMessage) = message.density
 # The pushforward's log-density, prepared once for its message: through the inverse of a monotone
 # function of a single input, or of its moment-matched Gaussian. A density that cannot be prepared
 # fails where it is evaluated, as a message that is never evaluated, under a cavity form, does not
-function prepare_log_density(f, inputs, backend)
+function prepare_monotone(f, inputs)
     return try
-        log_density(f, inputs, backend)
+        monotone_pushforward(f, inputs)
+    catch error
+        error isa InterruptException && rethrow()
+        UnpreparedDensity(error)
+    end
+end
+
+function prepare_log_density(f, inputs, backend, monotone = prepare_monotone(f, inputs))
+    monotone isa UnpreparedDensity && return monotone
+    return try
+        log_density(f, inputs, backend, monotone)
     catch error
         error isa InterruptException && rethrow()
         UnpreparedDensity(error)
@@ -174,8 +195,7 @@ end
 
 (density::UnpreparedDensity)(z) = throw(density.error)
 
-function log_density(f, inputs, backend)
-    monotone = monotone_pushforward(f, inputs)
+function log_density(f, inputs, backend, monotone = monotone_pushforward(f, inputs))
     if !isnothing(monotone)
         (; input, domain, g, u0, s) = monotone
         h = monotone.f
@@ -196,7 +216,7 @@ function log_density(f, inputs, backend)
         end
     end
     all(is_proper_message, inputs) || return z -> NaN
-    m, V = EA.mean_cov(something(backend, EA.EADefault()), x -> f(x...), FactorizedJoint(inputs))
+    m, V = EA.mean_cov(something(backend, DEFAULT_EXPECTATION_BACKEND), x -> f(x...), FactorizedJoint(inputs))
     gaussian = m isa Real ? NormalMeanVariance(m, V) : MvNormalMeanCovariance(m, V)
     return z -> logpdf(gaussian, z)
 end
@@ -235,7 +255,10 @@ end
 # One random input that is a proper distribution over numbers, through a function monotone over
 # it: the input, the function of it, its domain, the function of its unconstrained coordinate, and
 # where that lies; `nothing` otherwise
-monotone_pushforward(message::PushforwardMessage) = monotone_pushforward(message.f, message.inputs)
+function monotone_pushforward(message::PushforwardMessage)
+    message.monotone isa UnpreparedDensity && throw(message.monotone.error)
+    return message.monotone
+end
 function monotone_pushforward(fn, inputs)
     free = Tuple(i for i in eachindex(inputs) if !(inputs[i] isa PointMass))
     (length(free) == 1 && inputs[only(free)] isa ContinuousUnivariateDistribution && is_proper_message(inputs[only(free)])) || return nothing
@@ -263,6 +286,18 @@ function EA.domain(message::PushforwardMessage)
     lower, upper = minmax(ends...)
     (ends[1] isa Real && !isnan(lower) && !isnan(upper) && lower < upper) || return nothing
     return EA.interval(float(lower), float(upper))
+end
+
+# A normal pushed through exp is already Gaussian in the positive domain's log coordinate.
+# Keep the same representation as the numerical projection, including its zero log normalizer.
+function continuous_form(form::VariationalForm, message::PushforwardMessage{typeof(exp), <:Tuple{UnivariateNormalDistributionsFamily}}, parts, previous)
+    input = only(message.inputs)
+    if isnothing(message.monotone) || message.density isa UnpreparedDensity
+        return invoke(continuous_form, Tuple{VariationalForm, Any, Any, Any}, form, message, parts, previous)
+    end
+    m, v = mean_var(input)
+    distribution = EA.pushforward(EA.Positive(), Normal(m, sqrt(v)))
+    return (; distribution, logZ = zero(m), mode = exp(m), converged = true, iterations = 0, method = :variational)
 end
 
 # Where an input lies in the unconstrained coordinate of its domain: its median, and half the
@@ -326,7 +361,7 @@ function site(form, message::PushforwardMessage, cavity, previous = nothing)
     # the output's cavity as a kernel; none yet is flat, the pushforward of the inputs alone
     logc = ismissing(cavity) ? (z -> zero(eltype(z))) : (z -> message_logdensity_kernel(cavity, z))
     logp = v -> sum(k -> message_logdensity(inputs[free[k]], unpack(v, layout, k)), eachindex(free)) + logc(message.f(point(v)...))
-    x0 = something(previous, pack(map(i -> input_start(inputs[i]), free)))
+    x0 = @something previous pack(map(i -> input_start(inputs[i]), free))
     result = pushforward_projection(form, message.f, point, logp, x0)
     # Laplace's linearisation at an iterate that is not a mode; moment matching keeps its points
     # on a broad Gaussian instead, and is used unless its moments are not a Gaussian's
@@ -386,12 +421,15 @@ joint_values(message::TiltedJointMessage, x, others, free) =
 
 BayesBase.insupport(::TiltedJointMessage, x) = true
 
+_expectation_density(d::ExponentialFamilyDistribution) = convert(Distribution, d)
+_expectation_density(d) = d
+
 function BayesBase.logpdf(message::TiltedJointMessage, x)
     free = joint_layout(message)
     densities = map(i -> message.inputs[i], free)
     logf = others -> joint_logfactor(message, joint_values(message, x, others, free))
     if all(density -> is_closed_form(density) && is_proper_message(density), densities)
-        return first(EA.tilted_mean_cov(message.backend, logf, FactorizedJoint(densities)))
+        return first(EA.tilted_mean_cov(message.backend, logf, FactorizedJoint(map(_expectation_density, densities))))
     end
     # an improper or a raw message among them, which no backend has points for: the integral of
     # the tilted density by Laplace's method
@@ -405,9 +443,12 @@ function site(form, message::TiltedJointMessage, cavity, previous = nothing)
     ismissing(cavity) && return (; site = message, outcome = (; method = :waiting))
     cavity = seed_cavity(cavity)
     cavity isa GaussianMessage || return (; site = message, outcome = (; method = :passed))
-    ξ, W = weightedmean_precision(cavity)
     free = joint_layout(message)
     densities = map(i -> message.inputs[i], free)
+    # purely discrete other inputs are marginalised by exact summation in `logpdf(message, x)`,
+    # leaving a univariate/vector log-density over the target alone
+    all(d -> d isa DiscreteDistribution, densities) && return _project_cavity_site(form, message, cavity, previous)
+    ξ, W = weightedmean_precision(cavity)
     # the target first, then the other free inputs, as one vector
     layout = (value_dimension(cavity), map(value_dimension, densities)...)
     logp = function (v)
@@ -455,6 +496,7 @@ compared by identity.
 """
 same_density(a, b, tol = 0) = a === b
 same_density(a::PointMass, b::PointMass, tol = 0) = mean(a) == mean(b)
+same_density(a::DiscreteDistribution, b::DiscreteDistribution, tol = 0) = a == b
 function same_density(a::GaussianMessage, b::GaussianMessage, tol = 0)
     (ξa, Wa), (ξb, Wb) = weightedmean_precision(a), weightedmean_precision(b)
     size(ξa) == size(ξb) || return false
@@ -574,8 +616,10 @@ const WeightedMeanGaussian = Union{NormalWeightedMeanPrecision, MvNormalWeighted
 message_logdensity(message::WeightedMeanGaussian, x) = ((ξ, W) = weightedmean_precision(message); gaussian_logkernel(ξ, W, x))
 message_logdensity(message, x) = logpdf(message, x)
 
-# Whether a message has a normaliser: a Gaussian kernel with a positive definite precision
+# Whether a message has a normaliser: a proper Gaussian, GammaShapeRate, or EF distribution
 is_proper_message(message::WeightedMeanGaussian) = ((_, W) = weightedmean_precision(message); W isa Real ? W > 0 : isposdef(Symmetric(Matrix(W))))
+is_proper_message(message::GammaShapeRate) = shape(message) > 0 && rate(message) > 0
+is_proper_message(message::ExponentialFamilyDistribution) = isproper(message)
 is_proper_message(message) = true
 
 # The log of a weighted-mean Gaussian's normaliser, `log ∫ exp(ξᵀx - xᵀWx/2) dx`: what the kernel
@@ -659,7 +703,7 @@ end
 # and never evaluates the node outside its support; `nothing` on the real line. A vector variable
 # is on the real line.
 function energy_domain(densities, layout)
-    domains = map(density -> something(EA.domain(density[1]), EA.domain(density[2]), Some(EA.RealLine())), densities)
+    domains = map(density -> (@something EA.domain(density[1]) EA.domain(density[2]) EA.RealLine()), densities)
     all(domain -> domain isa EA.RealLine, domains) && return nothing
     any(i -> layout[i] != 0 && !(domains[i] isa EA.RealLine), eachindex(layout)) && return nothing
     return EA.Componentwise(Tuple(Iterators.flatten(map((domain, d) -> d == 0 ? (domain,) : ntuple(_ -> EA.RealLine(), d), domains, layout))))
