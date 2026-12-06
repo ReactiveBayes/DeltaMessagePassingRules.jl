@@ -174,6 +174,54 @@ end
 
 (density::UnpreparedDensity)(z) = throw(density.error)
 
+struct InversePushforwardLogPdf{D, F, Inv, E, B}
+    input::D
+    f::F
+    inverse::Inv
+    ends::E
+    bounds::B
+end
+
+@inline function (lp::InversePushforwardLogPdf)(z)
+    isnothing(lp.bounds) || lp.bounds[1] < z < lp.bounds[2] || return -Inf
+    x = try
+        lp.inverse(z)
+    catch error
+        error isa DomainError || rethrow()
+        return -Inf
+    end
+    isfinite(x) || return -Inf
+    isnothing(lp.ends) || lp.ends[1] < x < lp.ends[2] || return -Inf
+    return logpdf(lp.input, x) - log(abs(ForwardDiff.derivative(lp.f, x)))
+end
+
+struct MonotonePushforwardLogPdf{D, H, Dom, G, T}
+    input::D
+    h::H
+    domain::Dom
+    g::G
+    u0::T
+    s::T
+end
+
+function (lp::MonotonePushforwardLogPdf)(z)
+    u = invert_monotone(lp.g, plain_value(z), lp.u0, lp.s)
+    isnothing(u) && return -Inf
+    # bisection does not carry derivatives: two Newton steps from its root do, to the
+    # third order, for the projections that differentiate this density
+    for _ in 1:2
+        u = u + (z - lp.g(u)) / ForwardDiff.derivative(lp.g, u)
+    end
+    x = EA.forward(lp.domain, u)
+    return logpdf(lp.input, x) - log(abs(ForwardDiff.derivative(lp.h, x)))
+end
+
+struct UnconstrainedMap{F, Dom}
+    f::F
+    domain::Dom
+end
+@inline (m::UnconstrainedMap)(u) = m.f(EA.forward(m.domain, u))
+
 function log_density(f, inputs, backend)
     monotone = monotone_pushforward(f, inputs)
     if !isnothing(monotone)
@@ -183,41 +231,18 @@ function log_density(f, inputs, backend)
             inverse = InverseFunctions.inverse(f)
             inverse isa InverseFunctions.NoInverse || return inverse_log_density(input, f, inverse, EA.endpoints(domain), image(f, EA.endpoints(domain)))
         end
-        return function (z)
-            u = invert_monotone(g, plain_value(z), u0, s)
-            isnothing(u) && return -Inf
-            # bisection does not carry derivatives: two Newton steps from its root do, to the
-            # third order, for the projections that differentiate this density
-            for _ in 1:2
-                u = u + (z - g(u)) / ForwardDiff.derivative(g, u)
-            end
-            x = EA.forward(domain, u)
-            return logpdf(input, x) - log(abs(ForwardDiff.derivative(h, x)))
-        end
+        return MonotonePushforwardLogPdf(input, h, domain, g, u0, s)
     end
     all(is_proper_message, inputs) || return z -> NaN
     m, V = EA.mean_cov(something(backend, EA.EADefault()), x -> f(x...), FactorizedJoint(inputs))
     gaussian = m isa Real ? NormalMeanVariance(m, V) : MvNormalMeanCovariance(m, V)
-    return z -> logpdf(gaussian, z)
+    return Base.Fix1(logpdf, gaussian)
 end
 
 # Through the inverse of `f` that InverseFunctions knows: `-Inf` outside the range of `f`, whose ends
 # are `bounds` where they are known, where the inverse is not defined, or where it falls outside the
 # input's domain, whose ends are `ends`
-function inverse_log_density(input, f, inverse, ends, bounds)
-    return function (z)
-        isnothing(bounds) || bounds[1] < z < bounds[2] || return -Inf
-        x = try
-            inverse(z)
-        catch error
-            error isa DomainError || rethrow()
-            return -Inf
-        end
-        isfinite(x) || return -Inf
-        isnothing(ends) || ends[1] < x < ends[2] || return -Inf
-        return logpdf(input, x) - log(abs(ForwardDiff.derivative(f, x)))
-    end
-end
+inverse_log_density(input, f, inverse, ends, bounds) = InversePushforwardLogPdf(input, f, inverse, ends, bounds)
 
 # The image of a domain with ends `ends` under a monotone `f`, `nothing` where it is not known
 function image(f, ends)
@@ -236,13 +261,26 @@ end
 # it: the input, the function of it, its domain, the function of its unconstrained coordinate, and
 # where that lies; `nothing` otherwise
 monotone_pushforward(message::PushforwardMessage) = monotone_pushforward(message.f, message.inputs)
+function monotone_pushforward(fn::F, inputs::Tuple{D}) where {F, D <: ContinuousUnivariateDistribution}
+    input = inputs[1]
+    is_proper_message(input) || return nothing
+    domain = something(EA.domain(input), EA.RealLine())
+    u0, s = unconstrained_location_scale(input, domain)
+    if domain isa EA.RealLine
+        is_monotone(fn, u0, s) || return nothing
+        return (; input, f = fn, domain, g = fn, u0, s)
+    end
+    g = UnconstrainedMap(fn, domain)
+    is_monotone(g, u0, s) || return nothing
+    return (; input, f = fn, domain, g, u0, s)
+end
 function monotone_pushforward(fn, inputs)
     free = Tuple(i for i in eachindex(inputs) if !(inputs[i] isa PointMass))
     (length(free) == 1 && inputs[only(free)] isa ContinuousUnivariateDistribution && is_proper_message(inputs[only(free)])) || return nothing
     input = inputs[only(free)]
     f = x -> fn(map(i -> i in free ? x : mean(inputs[i]), Tuple(eachindex(inputs)))...)
     domain = something(EA.domain(input), EA.RealLine())
-    g = u -> f(EA.forward(domain, u))
+    g = domain isa EA.RealLine ? f : UnconstrainedMap(f, domain)
     u0, s = unconstrained_location_scale(input, domain)
     is_monotone(g, u0, s) || return nothing
     return (; input, f, domain, g, u0, s)
@@ -280,18 +318,29 @@ plain_value(z) = z
 # Whether `g` maps numbers to numbers with a derivative of one sign over `m ± 8s`, nonzero over
 # `m ± 2s`: a function that saturates, such as `tanh`, has a derivative that underflows to zero
 # far out
-function is_monotone(g, m, s)
+function is_monotone(g::F, m::Real, s::Real) where {F}
     (isfinite(m) && isfinite(s) && s > 0) || return false
-    steps = -8:0.25:8
-    derivatives = try
-        [ForwardDiff.derivative(g, m + s * u) for u in steps]
+    inc = true
+    dec = true
+    inner_inc = true
+    inner_dec = true
+    try
+        for k in -32:32
+            d = ForwardDiff.derivative(g, m + s * (k * 0.25))
+            (d isa Real && isfinite(d)) || return false
+            d < 0 && (inc = false)
+            d > 0 && (dec = false)
+            if -8 <= k <= 8
+                d <= 0 && (inner_inc = false)
+                d >= 0 && (inner_dec = false)
+            end
+            ((inc && inner_inc) || (dec && inner_dec)) || return false
+        end
     catch error
         error isa Union{MethodError, DomainError, ArgumentError, DimensionMismatch} || rethrow()
         return false
     end
-    all(isfinite, derivatives) || return false
-    inner = derivatives[abs.(steps) .<= 2]
-    return (all(>=(0), derivatives) && all(>(0), inner)) || (all(<=(0), derivatives) && all(<(0), inner))
+    return (inc && inner_inc) || (dec && inner_dec)
 end
 
 # `x` with `g(x) = z`, for a monotone `g`: bracketed by steps that double away from `m`, then

@@ -406,3 +406,57 @@ end
     @test mean(qa) ≈ ma atol = 1.0e-4
     @test var(qa) ≈ va rtol = 1.0e-3
 end
+
+@testitem "PushforwardMessage & DeltaFn: fast monotone check, concrete densities, and fast fallback" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, InverseFunctions, MessagePassingRulesBase
+    using MessagePassingRulesBase: RuleArgs, RuleContext, Target, IndexedTarget, call_fallback, unwrap_fallback
+    import DeltaMessagePassingRules: ExpectationRuleFallback, NaturalGradientForm, PushforwardMessage,
+        InversePushforwardLogPdf, MonotonePushforwardLogPdf, PulledBack, is_monotone
+    import ExpectationApproximations as EA
+
+    hlr(x) = 0.675 * x + 0.325 * sqrt(x * x + 0.09) - 0.325 * 0.30
+    hlr_inv(y) = (yt = y + 0.325 * 0.30; (0.675 * yt - 0.325 * sqrt(yt * yt + 0.35 * 0.09)) / 0.35)
+    InverseFunctions.inverse(::typeof(hlr)) = hlr_inv
+
+    # Zero-allocation scalar `is_monotone` across monotone, decreasing, saturating, and non-monotone functions
+    @test is_monotone(hlr, 0.2, 1.0)
+    @test is_monotone(x -> -hlr(x), 0.2, 1.0)
+    @test is_monotone(tanh, 0.0, 0.5)
+    @test !is_monotone(x -> x^2, 0.0, 1.0)
+    @test !is_monotone(x -> x / (1 + exp(-x)), 0.0, 1.0)
+    @test !is_monotone(x -> [x, x], 0.0, 1.0)
+    alloc_mon(f, m, s) = @allocated is_monotone(f, m, s)
+    alloc_mon(hlr, 0.2, 1.0)
+    @test alloc_mon(hlr, 0.2, 1.0) == 0
+
+    # Concrete density callables (no closure boxing) and exact pushforward density
+    m_in = NormalWeightedMeanPrecision(0.3, 2.0)
+    pf_inv = PushforwardMessage(hlr, (m_in,), EA.EADefault(9))
+    @test pf_inv.density isa InversePushforwardLogPdf
+    z0 = 0.4
+    x0 = hlr_inv(z0)
+    df0 = 0.675 + 0.325 * x0 / sqrt(x0 * x0 + 0.09)
+    @test logpdf(pf_inv, z0) ≈ logpdf(m_in, x0) - log(abs(df0)) rtol = 1.0e-12
+
+    # Non-RealLine domain (Gamma) through monotone function without InverseFunctions inverse
+    cubic_shift(x) = x + 0.1 * x^3
+    pf_gamma = PushforwardMessage(cubic_shift, (Gamma(3.0, 1.0),), EA.EADefault(9))
+    @test pf_gamma.density isa MonotonePushforwardLogPdf
+    x_g = 2.0
+    z_g = cubic_shift(x_g)
+    @test logpdf(pf_gamma, z_g) ≈ logpdf(Gamma(3.0, 1.0), x_g) - log(1 + 0.3 * x_g^2) rtol = 1.0e-10
+
+    # DeltaFn fast path in `deterministic_message` for `:out` and single-input `(:in, 1)`
+    struct FastFn{F}
+        f::F
+    end
+    MessagePassingRulesBase.getnodefn(node::FastFn, ::Target{:out}) = node.f
+    fb = ExpectationRuleFallback(NaturalGradientForm(backend = EA.GaussHermite(9)))
+    ctx = RuleContext(node = FastFn(hlr), expectation = EA.EADefault(9))
+    out_msg, _ = unwrap_fallback(call_fallback(fb, DeltaFn{typeof(hlr)}, Target(:out), nothing, ctx, RuleArgs(m = (in = (m_in,),))))
+    @test out_msg isa PushforwardMessage
+    @test logpdf(out_msg, z0) ≈ logpdf(pf_inv, z0) rtol = 1.0e-12
+    in_msg, _ = unwrap_fallback(call_fallback(fb, DeltaFn{typeof(hlr)}, IndexedTarget(:in, 1), nothing, ctx, RuleArgs(m = (out = m_in, in = (nothing,)))))
+    @test in_msg.logpdf isa PulledBack
+    @test logpdf(in_msg, 0.5) ≈ DeltaMessagePassingRules.message_logdensity(m_in, hlr(0.5)) rtol = 1.0e-12
+end
