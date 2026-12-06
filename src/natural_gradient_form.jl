@@ -81,14 +81,17 @@ Base.show(io::IO, form::NaturalGradientForm) =
 # to 1.
 const TARGET_GAUSS_HERMITE = EA.GaussHermite(16)
 const TARGET_UNCONSTRAINED = EA.UnconstrainedLegendre()
+const TARGET_GAMMA = isdefined(EA, :DoubleExponential) ? EA.DoubleExponential() : TARGET_UNCONSTRAINED
 
 prepare_target(backend, q) = prepare_expectation(backend, q)
 prepare_target(::Nothing, q) = prepare_expectation(DEFAULT_EXPECTATION_BACKEND, q)
 prepare_target(::Nothing, q::GaussianMessage) = prepare_expectation(TARGET_GAUSS_HERMITE, q)
 prepare_target(::Nothing, q::UnivariateNormalDistributionsFamily) =
     prepare_expectation(TARGET_UNCONSTRAINED, Normal(mean(q), std(q)))
+prepare_target(::Nothing, q::GammaDistributionsFamily) =
+    prepare_expectation(TARGET_GAMMA, Gamma(shape(q), scale(q)))
 prepare_target(::Nothing, q::ContinuousUnivariateDistribution) =
-    prepare_expectation(TARGET_UNCONSTRAINED, q isa GammaDistributionsFamily ? Gamma(shape(q), scale(q)) : q)
+    prepare_expectation(TARGET_UNCONSTRAINED, q)
 
 """
     natural_gradient_target(message, q, backend) -> AbstractVector
@@ -257,6 +260,10 @@ end
 target_expectation(f::F, backend, q) where {F} = expectation(prepare_target(backend, q), f)
 target_expectation(f::F, ::Nothing, q::UnivariateNormalDistributionsFamily) where {F} =
     expectation(TARGET_UNCONSTRAINED, f, Normal(mean(q), std(q)))
+target_expectation(f::F, ::Nothing, q::GammaDistributionsFamily) where {F} =
+    expectation(TARGET_GAMMA, f, Gamma(shape(q), scale(q)))
+target_expectation(f::F, rule::EA.UnconstrainedLegendre, q::GammaDistributionsFamily) where {F} =
+    expectation(rule, f, Gamma(shape(q), scale(q)))
 function target_expectation(f::F, rule::EA.GaussHermite, q::UnivariateNormalDistributionsFamily) where {F}
     m, s = mean(q), std(q)
     return sum(i -> rule.weights[i] * f(m + s * rule.nodes[i]), eachindex(rule.nodes, rule.weights))
