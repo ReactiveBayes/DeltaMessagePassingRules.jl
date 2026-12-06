@@ -256,15 +256,27 @@ function monotone_pushforward(message::PushforwardMessage)
     return message.monotone
 end
 function monotone_pushforward(fn, inputs)
-    free = Tuple(i for i in eachindex(inputs) if !(inputs[i] isa PointMass))
-    (length(free) == 1 && inputs[only(free)] isa ContinuousUnivariateDistribution && is_proper_message(inputs[only(free)])) || return nothing
-    input = inputs[only(free)]
-    f = x -> fn(map(i -> i in free ? x : mean(inputs[i]), Tuple(eachindex(inputs)))...)
+    k = only_random_input(inputs)
+    isnothing(k) && return nothing
+    input = inputs[k]
+    (input isa ContinuousUnivariateDistribution && is_proper_message(input)) || return nothing
+    f = length(inputs) == 1 ? fn : x -> fn(ntuple(i -> i == k ? x : mean(inputs[i]), length(inputs))...)
     domain = something(EA.domain(input), EA.RealLine())
-    g = u -> f(EA.forward(domain, u))
+    g = domain isa EA.RealLine ? f : u -> f(EA.forward(domain, u))
     u0, s = unconstrained_location_scale(input, domain)
     is_monotone(g, u0, s) || return nothing
     return (; input, f, domain, g, u0, s)
+end
+
+# The position of the one input that is not a point mass, `nothing` if there is not exactly one
+function only_random_input(inputs)
+    k = nothing
+    for i in eachindex(inputs)
+        inputs[i] isa PointMass && continue
+        isnothing(k) || return nothing
+        k = i
+    end
+    return k
 end
 
 # The domain of a pushforward through a monotone function: the image of its input's support, as
@@ -311,18 +323,25 @@ plain_value(z) = z
 # Whether `g` maps numbers to numbers with a derivative of one sign over `m ± 8s`, nonzero over
 # `m ± 2s`: a function that saturates, such as `tanh`, has a derivative that underflows to zero
 # far out
-function is_monotone(g, m, s)
+function is_monotone(g::G, m::Real, s::Real) where {G}
     (isfinite(m) && isfinite(s) && s > 0) || return false
-    steps = -8:0.25:8
-    derivatives = try
-        [ForwardDiff.derivative(g, m + s * u) for u in steps]
+    # derivatives at `m + s k / 4` for `k` in -32:32, without collecting them: the signs seen so
+    # far, and an early `false` once neither direction is possible
+    increasing, decreasing = true, true
+    try
+        for k in -32:32
+            d = ForwardDiff.derivative(g, m + s * (k / 4))
+            (d isa Real && isfinite(d)) || return false
+            strict = abs(k) <= 8
+            increasing &= strict ? d > 0 : d >= 0
+            decreasing &= strict ? d < 0 : d <= 0
+            increasing || decreasing || return false
+        end
     catch error
         error isa Union{MethodError, DomainError, ArgumentError, DimensionMismatch} || rethrow()
         return false
     end
-    all(isfinite, derivatives) || return false
-    inner = derivatives[abs.(steps) .<= 2]
-    return (all(>=(0), derivatives) && all(>(0), inner)) || (all(<=(0), derivatives) && all(<(0), inner))
+    return true
 end
 
 # `x` with `g(x) = z`, for a monotone `g`: bracketed by steps that double away from `m`, then

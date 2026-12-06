@@ -434,3 +434,59 @@ end
     @test_throws "unsupported domain" logpdf(message, 1.0)
     @test_throws "unsupported domain" EA.domain(message)
 end
+
+@testitem "PushforwardMessage and DeltaFn: the monotonicity check, and the messages of DeltaFn and of function nodes" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, InverseFunctions, MessagePassingRulesBase
+    using MessagePassingRulesBase: RuleArgs, RuleContext, Target, IndexedTarget, call_fallback, unwrap_fallback
+    import DeltaMessagePassingRules: ExpectationRuleFallback, NaturalGradientForm, PushforwardMessage, PulledBack, is_monotone, message_logdensity
+    import ExpectationApproximations as EA
+
+    hlr(x) = 0.675 * x + 0.325 * sqrt(x * x + 0.09) - 0.325 * 0.3
+    hlr_inv(y) = (yt = y + 0.325 * 0.3; (0.675 * yt - 0.325 * sqrt(yt * yt + 0.35 * 0.09)) / 0.35)
+    InverseFunctions.inverse(::typeof(hlr)) = hlr_inv
+
+    @test is_monotone(hlr, 0.2, 1.0)
+    @test is_monotone(x -> -hlr(x), 0.2, 1.0)
+    @test is_monotone(tanh, 0.0, 0.5)
+    @test !is_monotone(x -> x^2, 0.0, 1.0)
+    @test !is_monotone(x -> x / (1 + exp(-x)), 0.0, 1.0)
+    @test !is_monotone(x -> max(x, 0.0), 0.0, 1.0)
+    @test !is_monotone(x -> [x, x], 0.0, 1.0)
+    @test !is_monotone(x -> sqrt(x - 1.0), 0.0, 1.0)
+    @test !is_monotone(hlr, 0.0, 0.0)
+
+    input = NormalWeightedMeanPrecision(0.3, 2.0)
+    inverse = PushforwardMessage(hlr, (input,), EA.EADefault(9))
+    x0 = hlr_inv(0.4)
+    @test logpdf(inverse, 0.4) ≈ logpdf(input, x0) - log(0.675 + 0.325 * x0 / sqrt(x0 * x0 + 0.09)) rtol = 1.0e-12
+    cubic(x) = x + 0.1 * x^3
+    bisected = PushforwardMessage(cubic, (Gamma(3.0, 1.0),), EA.EADefault(9))
+    @test logpdf(bisected, cubic(2.0)) ≈ logpdf(Gamma(3.0, 1.0), 2.0) - log(1 + 0.3 * 2.0^2) rtol = 1.0e-10
+
+    struct NodeOf{F}
+        f::F
+    end
+    MessagePassingRulesBase.getnodefn(node::NodeOf, ::Target{:out}) = node.f
+    fallback = ExpectationRuleFallback(NaturalGradientForm(backend = EA.GaussHermite(9)))
+    ctx = RuleContext(node = NodeOf(hlr), expectation = EA.EADefault(9))
+    out, _ = unwrap_fallback(call_fallback(fallback, DeltaFn{typeof(hlr)}, Target(:out), nothing, ctx, RuleArgs(m = (in = (input,),))))
+    @test out isa PushforwardMessage
+    @test logpdf(out, 0.4) ≈ logpdf(inverse, 0.4) rtol = 1.0e-12
+    back, _ = unwrap_fallback(call_fallback(fallback, DeltaFn{typeof(hlr)}, IndexedTarget(:in, 1), nothing, ctx, RuleArgs(m = (out = input,))))
+    @test back.logpdf isa PulledBack
+    @test logpdf(back, 0.5) ≈ message_logdensity(input, hlr(0.5)) rtol = 1.0e-12
+
+    # a node that is a function, as `-` or `dot` are, which the engine passes as itself rather than
+    # as a type
+    difference(a, b) = a - b
+    @define_factor_node(node = difference, type = Deterministic, interfaces = [:out, :in1, :in2])
+    struct DifferenceNode end
+    MessagePassingRulesBase.getnodefn(::DifferenceNode, ::Target{:out}) = difference
+    ctx = RuleContext(node = DifferenceNode(), expectation = EA.EADefault(9))
+    for propagation in (nothing, NaturalGradientForm(backend = EA.GaussHermite(9)))
+        answer = call_fallback(ExpectationRuleFallback(propagation), difference, Target(:out), nothing, ctx, RuleArgs(m = (in1 = NormalMeanVariance(0.0, 1.0), in2 = Gamma(3.0, 0.5))))
+        @test !isnothing(answer)
+        message, _ = unwrap_fallback(answer)
+        @test isfinite(logpdf(message, -1.0))
+    end
+end
