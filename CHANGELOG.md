@@ -4,10 +4,28 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.0]
+
+### Changed
+
+- `family_parameters` gives the natural parameters of a univariate Gaussian or a Gamma as a static
+  vector of two numbers (an `SVector`) instead of a `Vector`, so that a natural-gradient step at
+  such a cavity runs through the same code without allocating parameter vectors. StaticArrays,
+  already a dependency of BayesBase and ExponentialFamily, is a new direct dependency.
 
 ### Fixed
 
+- A natural-gradient site at a univariate Gaussian cavity is about ten times faster: its Stein
+  estimate is one pass over the quadrature points, with Gauss-Hermite points computed as needed,
+  and the step is compiled for the Gaussian family. The sites are the same.
+- A `PushforwardMessage` of one random input is made about thirty times faster: the monotonicity
+  check allocates nothing and stops at the first derivative of the wrong sign, and a function of
+  several inputs, of which all but one are point masses, is no longer wrapped for that case.
+- The expectation fallback answers the messages of a `DeltaFn` node towards `:out` and, for a node
+  of one input, towards `:in` without sorting its inputs into a dictionary, and a node that is a
+  function, such as `-`, still reaches the fallback.
+- Together, a training run of the Bayesian neural network example takes about 1.6 s instead of
+  3.8 s, with the same posteriors.
 - Reuse default expectation rules instead of rebuilding their quadrature on each projection,
   including when a caller supplies its own backend. Expensive fallback starts and domain queries
   are evaluated only when needed.

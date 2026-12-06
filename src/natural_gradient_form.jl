@@ -179,8 +179,9 @@ function closed_form_target_of(message, q)
     return closed_form_target(ℓ isa Distribution ? Base.Fix1(logpdf, ℓ) : ℓ, q)
 end
 
-# `x ↦ ℓ(x)`, once per message: a pushforward prepares its density
-log_density_function(message) = x -> message_logdensity(message, x)
+# `x ↦ ℓ(x)`, once per message: a pushforward prepares its density, and a node's log-density is its own
+log_density_function(message::NodeFunctionLogPdf) = message.logpdf
+log_density_function(message) = Base.Fix1(message_logdensity, message)
 
 # A constant less, so that the products with `ℓ` do not cancel: `ℓ` at the mean, where it is finite
 function reference_value(ℓ, m)
@@ -218,12 +219,8 @@ end
 # Stein's lemma: the covariances of `ℓ` with `x - m` and `(x - m)(x - m)ᵀ`
 function gaussian_target(ℓ, q, backend)
     m, Σ = mean_cov(q)
+    m isa Real && return scalar_gaussian_target(ℓ, m, Σ, q, backend)
     prepared = prepare_target(backend, q)
-    if m isa Real
-        c = target_covariances(ℓ, x -> [x - m, (x - m)^2], m, prepared)
-        Λ = -c[2] / Σ^2
-        return [c[1] / Σ + Λ * m, -Λ / 2]
-    end
     k = length(m)
     c = target_covariances(ℓ, x -> (d = x - m; vcat(d, vec(d * d'))), m, prepared)
     all(isfinite, c) || return fill(NaN, k + k^2)
@@ -233,6 +230,31 @@ function gaussian_target(ℓ, q, backend)
     Λ = -(S \ ((S \ ((C + C') / 2))'))
     Λ = (Λ + Λ') / 2
     return vcat(gradient + Λ * m, vec(-Λ / 2))
+end
+
+# Stein's lemma for a univariate Gaussian with mean `m` and variance `v`, as `target_covariances`
+# computes it, in one pass and without arrays: the sums of the weight, `ℓ`, `ℓ (x - m)`,
+# `ℓ (x - m)²`, `x - m` and `(x - m)²` are one static vector
+function scalar_gaussian_target(ℓ::L, m, v, q, backend) where {L}
+    ℓ0 = reference_value(ℓ, m)
+    sums = target_expectation(backend, q) do x
+        l = ℓ(x) - ℓ0
+        d = x - m
+        isfinite(l) || return zero(SVector{6, typeof(d * l)})
+        return SVector(one(d * l), l, d * l, d^2 * l, d, d^2)
+    end
+    mass = sums[1]
+    1 - mass <= 1.0e-6 || return SVector(oftype(mass, NaN), oftype(mass, NaN))
+    e = sums ./ mass
+    Λ = -(e[4] - e[6] * e[2]) / v^2
+    return SVector((e[3] - e[5] * e[2]) / v + Λ * m, -Λ / 2)
+end
+
+# `E_q[f]` over the target's points; Gauss–Hermite's from its standard nodes, with no array of points
+target_expectation(f::F, backend, q) where {F} = expectation(prepare_target(backend, q), f)
+function target_expectation(f::F, rule::EA.GaussHermite, q::UnivariateNormalDistributionsFamily) where {F}
+    m, s = mean(q), std(q)
+    return sum(i -> rule.weights[i] * f(m + s * rule.nodes[i]), eachindex(rule.nodes, rule.weights))
 end
 
 # The definition: `G⁻¹ Cov_q[T, ℓ]`, through ExponentialFamily
@@ -257,10 +279,10 @@ function family_parameters end
 
 function family_parameters(d::GaussianMessage)
     ξ, W = weightedmean_precision(d)
-    ξ isa Real && return (NormalMeanVariance, [float(ξ), -float(W) / 2], nothing)
+    ξ isa Real && return (NormalMeanVariance, SVector(float(ξ), -float(W) / 2), nothing)
     return (MvNormalMeanCovariance, vcat(float.(ξ), vec(-float.(Matrix(W)) ./ 2)), nothing)
 end
-family_parameters(d::GammaDistributionsFamily) = (Gamma, [float(shape(d)) - 1, -float(rate(d))], nothing)
+family_parameters(d::GammaDistributionsFamily) = (Gamma, SVector(float(shape(d)) - 1, -float(rate(d))), nothing)
 family_parameters(d::ExponentialFamilyDistribution) =
     family_supported(ExponentialFamily.exponential_family_typetag(d)) ? (ExponentialFamily.exponential_family_typetag(d), getnaturalparameters(d), ExponentialFamily.getconditioner(d)) : nothing
 family_parameters(d::PointMass) = nothing
@@ -406,7 +428,7 @@ function site(form::NaturalGradientForm, message, cavity, previous = nothing)
         own = family_parameters(message)
         !isnothing(own) && own[1] === family[1] && return (; site = site_representation(message), outcome = (; method = :closed_form))
     end
-    return natural_gradient_step(form, message, family, previous)
+    return cavity_step(form, message, cavity, family, previous)
 end
 
 # Not the cavity propagation of the other forms
@@ -418,18 +440,30 @@ function natural_gradient_site(form, message, cavity, previous)
     cavity = seed_cavity(cavity)
     family = family_parameters(cavity)
     isnothing(family) && return (; site = message, outcome = (; method = :passed))
-    return natural_gradient_step(form, message, family, previous)
+    return cavity_step(form, message, cavity, family, previous)
 end
 
 # The edge's last site and velocity, where the previous outcome has them in the same family
 function previous_state(previous, ηc)
     if previous isa NamedTuple && haskey(previous, :η) && haskey(previous, :velocity) && length(previous.η) == length(ηc)
-        return (collect(float.(previous.η)), collect(float.(previous.velocity)), get(previous, :iterations, 0))
+        return (parameters_like(ηc, previous.η), parameters_like(ηc, previous.velocity), get(previous, :iterations, 0))
     end
     return (zero(ηc), zero(ηc), 0)
 end
 
-function natural_gradient_step(form::NaturalGradientForm, message, (tag, ηc, conditioner), previous)
+# Natural parameters as `ηc` keeps them: two numbers of a univariate family in a static vector
+parameters_like(::SVector{N, T}, x) where {N, T} = SVector{N, T}(x)
+parameters_like(ηc, x) = collect(float.(x))
+
+# The step at a cavity in a family. A family's tag is a type, which the tuple of `family_parameters`
+# keeps only as a `DataType`: the step is compiled for the tag, behind one dispatch, or, at a
+# univariate Gaussian cavity, the most common, with the tag known
+cavity_step(form, message, ::UnivariateNormalDistributionsFamily, (_, ηc, _), previous) = natural_gradient_step(form, message, NormalMeanVariance, ηc, nothing, previous)
+cavity_step(form, message, cavity, family, previous) = natural_gradient_step(form, message, family, previous)
+
+natural_gradient_step(form::NaturalGradientForm, message, (tag, ηc, conditioner), previous) = natural_gradient_step(form, message, tag, ηc, conditioner, previous)
+
+function natural_gradient_step(form::NaturalGradientForm, message, tag::Type{T}, ηc, conditioner, previous) where {T}
     kept, v, n = previous_state(previous, ηc)
     proper(x) = family_isproper(tag, ηc .+ x, conditioner)
     # the last site against a cavity that has moved: halved until the marginal is proper; if no
