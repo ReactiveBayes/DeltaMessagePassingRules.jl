@@ -411,9 +411,11 @@ the message as part of a product, its log-density is the integral computed by th
 `backend` over the messages of the other inputs, or by Laplace's method if one of them is
 improper.
 
-The messages of the other inputs must be Gaussians or point masses. If an input has a message of
-another family, or comes as a mean-field marginal, the node sends the expected log-density
-instead (see [`ExpectationRuleFallback`](@ref)).
+The messages of the other inputs must be Gaussians and point masses, or discrete messages and
+point masses. Over discrete messages the integral is an exact sum over their support, and the site
+is the projection of the message at the target alone. If an input has a message of another
+family, or comes as a mean-field marginal, the node sends the expected log-density instead (see
+[`ExpectationRuleFallback`](@ref)).
 """
 struct TiltedJointMessage{F, O, I, N, B}
     f::F

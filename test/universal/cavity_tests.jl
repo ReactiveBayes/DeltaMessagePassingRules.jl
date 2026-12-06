@@ -435,9 +435,8 @@ end
     @test_throws "unsupported domain" EA.domain(message)
 end
 
-@testitem "TiltedJointMessage: discrete and non-Gaussian messages, and no silent mean-field" tags = [:universal] begin
+@testitem "TiltedJointMessage: discrete messages by exact summation, and other messages by expectation" tags = [:universal] begin
     using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, LogExpFunctions, MessagePassingRulesBase
-    using SpecialFunctions: loggamma
     using MessagePassingRulesBase: RuleArgs, RuleContext, Target, call_fallback, unwrap_fallback
     import DeltaMessagePassingRules: ExpectationRuleFallback, LaplaceForm, MomentForm, NaturalGradientForm, TiltedJointMessage, site, same_message
     import ExpectationApproximations as EA
@@ -497,29 +496,17 @@ end
     p_ref = first(EA.mean_cov(EA.GaussHermite(16), logistic, NormalMeanVariance(1.0, 2.0)))
     @test mean(m_fwd) ≈ p_ref atol = 1.0e-8
 
-    # 3. Non-Gaussian continuous message (Gamma) under NaturalGradientForm uses TiltedJointMessage (BP, not mean-field)
-    m_gamma = msg(NaturalGradientForm(), TestNormalPrec, Target(:μ), RuleArgs(m = (out = PointMass(1.5), τ = GammaShapeRate(3.0, 2.0))))
-    @test m_gamma isa TiltedJointMessage
-    # ∫ N(y | μ, τ⁻¹) Gamma(τ | α, β) dτ is Student-t (up to constants): exact analytic integral
-    # log ∫ (τ/2π)^{1/2} exp(-τ (y-μ)²/2) * β^α / Γ(α) τ^{α-1} exp(-β τ) dτ
-    # = α log β - log Γ(α) - 0.5 log(2π) + log Γ(α + 0.5) - (α + 0.5) log(β + (y-μ)²/2)
+    # 3. A continuous message that is not a Gaussian, a Gamma precision, keeps the expected
+    # log-density under every form (RxInfer reports it as `:expectation_over_messages`): between two
+    # means it differs by E[τ] times half the difference of the squared residuals
     α, β, y = 3.0, 2.0, 1.5
-    for μ in (-0.5, 1.5, 2.5)
-        exact_logZ = α * log(β) - loggamma(α) - 0.5 * log(2π) + loggamma(α + 0.5) - (α + 0.5) * log(β + (y - μ)^2 / 2)
-        @test logpdf(m_gamma, μ) ≈ exact_logZ rtol = 1.0e-3
+    for form in (NaturalGradientForm(), LaplaceForm(), MomentForm())
+        m_gamma = msg(form, TestNormalPrec, Target(:μ), RuleArgs(m = (out = PointMass(y), τ = GammaShapeRate(α, β))))
+        @test !(m_gamma isa TiltedJointMessage)
+        @test logpdf(m_gamma, 0.5) - logpdf(m_gamma, 1.0) ≈ -(α / β) * ((y - 0.5)^2 - (y - 1.0)^2) / 2 rtol = 1.0e-6
     end
-    # ExponentialFamilyDistribution(Beta) is converted cleanly inside TiltedJointMessage logpdf
-    m_ef = msg(NaturalGradientForm(), TestNormalPrec, Target(:μ), RuleArgs(m = (out = PointMass(1.5), τ = convert(ExponentialFamilyDistribution, Beta(2.0, 3.0)))))
-    @test m_ef isa TiltedJointMessage
-    @test isfinite(logpdf(m_ef, 1.0))
 
-    # 4. No silent mean-field fallback under propagation!
-    # Under LaplaceForm / MomentForm, a non-Gaussian continuous message in args.m throws ArgumentError
-    @test_throws "mean-field" call_fallback(ExpectationRuleFallback(LaplaceForm()), TestNormalPrec, Target(:μ), nothing, ctx, RuleArgs(m = (out = PointMass(1.5), τ = Gamma(3.0, 0.5))))
-    @test_throws "mean-field" call_fallback(ExpectationRuleFallback(MomentForm()), TestNormalPrec, Target(:μ), nothing, ctx, RuleArgs(m = (out = PointMass(1.5), τ = Gamma(3.0, 0.5))))
-    # Under NaturalGradientForm, an improper non-Gaussian message in args.m also refuses silent mean-field
-    @test_throws "mean-field" call_fallback(ExpectationRuleFallback(NaturalGradientForm()), TestNormalPrec, Target(:μ), nothing, ctx, RuleArgs(m = (out = PointMass(1.5), τ = GammaShapeRate(-0.5, 1.0))))
-    # Explicit mean-field (marginal in args.q) still works as expected
+    # 4. Explicit mean-field (marginal in args.q) still works as expected
     m_mf = msg(LaplaceForm(), TestNormalPrec, Target(:μ), RuleArgs(m = (out = PointMass(1.5),), q = (τ = Gamma(3.0, 0.5),)))
     @test !(m_mf isa TiltedJointMessage)
     @test isfinite(logpdf(m_mf, 1.0))
