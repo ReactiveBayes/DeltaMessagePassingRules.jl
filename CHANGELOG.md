@@ -4,6 +4,21 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Under cavity propagation, the message towards an input of a stochastic node whose other edges
+  carry discrete messages, such as `y ~ Sigmoid(logit)` with a `Bernoulli` message on `y`, is
+  belief propagation's message, summed exactly over their support, instead of the expected
+  log-density, which treated `Bernoulli(0.5)` like an observation `y = 0.5`.
+- The message of a finite discrete distribution node towards `:out` is a `DiscreteNonParametric`
+  computed on its support.
+- The message towards an input of a deterministic node is the expected log-density, not belief
+  propagation's, when another input comes as a mean-field marginal.
+- A `GammaShapeRate` with a non-positive shape or rate, and an improper
+  `ExponentialFamilyDistribution`, count as improper messages.
+
 ## [1.3.0]
 
 ### Changed

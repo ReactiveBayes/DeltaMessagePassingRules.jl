@@ -192,10 +192,12 @@ messages, and the sites project them:
   [`TiltedJointMessage`](@ref). Its site is the block of the target in the joint projection of
   the tilted density over all free inputs.
 
-The integral requires the messages of the other inputs to be Gaussians or point masses. If one of
-them is of another family, such as a Gamma message on a precision, or comes as a mean-field
-marginal, the message towards the target is the expected log-density `E[log f]`, as without
-propagation.
+The integral requires the messages of the other inputs to be Gaussians and point masses, or
+discrete messages and point masses, such as a `Bernoulli` message on a label to be predicted, over
+which the integral is an exact sum. If one of them is a continuous message of another family, such
+as a Gamma message on a precision, or comes as a mean-field marginal, the message towards the
+target is the expected log-density `E[log f]`, as without propagation. RxInfer's report flags the
+first case as `:expectation_over_messages`.
 
 When a raw message arrives again unchanged, its last site is reused without a new projection.
 [`same_message`](@ref) and [`same_density`](@ref) decide whether a message is unchanged.
@@ -384,10 +386,10 @@ other models it is a diagnostic, and it need not decrease from one iteration to 
   chains.
 - The iteration is a fixed-point scheme that updates one site at a time with natural gradients.
   It converges on the models above, but there is no proof that it converges in general.
-- If the other inputs of a node are not all Gaussians or point masses, for example when one of
-  them is a Gamma precision, the message towards an input is the expected log-density `E[log f]`
-  and not the belief-propagation message. One natural-gradient step on that message is
-  non-conjugate variational message passing.
+- If the other inputs of a node are not all Gaussians, or all discrete, apart from point masses,
+  for example when one of them is a Gamma precision, the message towards an input is the
+  expected log-density `E[log f]` and not the belief-propagation message. One natural-gradient
+  step on that message is non-conjugate variational message passing.
 - The pushforward of a deterministic node has its exact density only for a single input through
   a monotone function. Otherwise its log-density is that of its moment-matched Gaussian.
 

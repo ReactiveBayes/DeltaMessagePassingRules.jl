@@ -43,9 +43,11 @@ unprojected messages, which the sites project:
   [`PushforwardMessage`](@ref);
 - towards one input of a node with several random inputs, the belief-propagation message, the
   factor integrated against the messages on the other edges, a [`TiltedJointMessage`](@ref).
-  This requires those messages to be Gaussians or point masses. If another input is not a
-  Gaussian, such as a Gamma precision, or comes as a mean-field marginal, the message is the
-  expected log-density described above;
+  This requires those messages to be Gaussians and point masses, or discrete messages, such as a
+  `Bernoulli` or a `Categorical`, and point masses, which it sums over exactly. If another input is
+  a continuous message that is not a Gaussian, such as a Gamma precision, or comes as a mean-field
+  marginal, the message is the expected log-density described above; RxInfer's report flags the
+  first case as `:expectation_over_messages`;
 - all other messages as described above.
 
 Without propagation as well, a message towards an input of a stochastic node whose other edges
@@ -121,17 +123,15 @@ function expectation_backend(ctx)
     return backend
 end
 
-# Under cavity propagation, a stochastic node whose other edges all come as messages, some of
-# them Gaussians and the rest point masses (a point mass may come as a marginal): the target's
-# message is belief propagation's, the factor integrated against those messages, the other edges'
-# cavities, whose site the target's variable projects jointly (`TiltedJointMessage`). Otherwise
-# `nothing`, and the expected log-density below: the integral against a message that is not a
-# Gaussian, such as a Gamma precision's, would need a joint site in that message's family, which
-# the sites, Gaussians, do not have.
+# Under cavity propagation, a stochastic node whose other edges all come as messages (no
+# mean-field marginals in `args.q`, apart from point-mass data/constants) that `joint_inputs_message`
+# accepts: the target's message is belief propagation's, the factor integrated against those
+# messages (`TiltedJointMessage`). Otherwise `nothing`, and the expected log-density below, which
+# RxInfer's report flags as `:expectation_over_messages`.
 function tilted_joint_message(node, target, ctx, args, propagation)
     (isnothing(propagation) || !(target isa Target) || !isempty(interface_groups(node))) && return nothing
-    # a marginal of another cluster is a mean-field input, unless it is a point mass, data or a
-    # constant, which is plugged in either way
+    # a marginal of another cluster is an explicit mean-field input, unless it is a point mass,
+    # data or a constant, which is plugged in either way
     marginals = rule_inputs(node, args.q)
     all(input -> last(input) isa PointMass, marginals) || return nothing
     messages = Dict((rule_inputs(node, args.m)..., marginals...))
@@ -139,7 +139,32 @@ function tilted_joint_message(node, target, ctx, args, propagation)
     all(other -> other === name || haskey(messages, other), names) || return nothing
     inputs = map(other -> other === name ? nothing : messages[other], names)
     joint_inputs_message(inputs) || return nothing
-    return TiltedJointMessage(nodefunction(node), nothing, inputs, names, findfirst(isequal(name), names), expectation_backend(ctx))
+    message = TiltedJointMessage(nodefunction(node), nothing, inputs, names, findfirst(isequal(name), names), expectation_backend(ctx))
+    return finite_discrete_outbound(node, target, inputs, message)
+end
+
+# For a finite discrete distribution node towards `out`, the belief-propagation message is a
+# finite discrete distribution itself: evaluate `TiltedJointMessage` on its support directly so
+# downstream variables never try to run continuous variational/Laplace optimisation on it.
+finite_discrete_outbound(node, target, inputs, message) = message
+function finite_discrete_outbound(node::Type{<:DiscreteUnivariateDistribution}, ::Target{:out}, inputs, message)
+    isempty(interface_groups(node)) || return message
+    parameters = inputs[2:end]
+    all(input -> !isnothing(input) && is_closed_form(input) && is_proper_message(input), parameters) || return message
+    distribution = try
+        node(map(mean, parameters)...)
+    catch error
+        error isa Union{MethodError, DomainError, ArgumentError} || rethrow()
+        return message
+    end
+    sup = try
+        finite_support(distribution)
+    catch error
+        error isa MethodError || rethrow()
+        return message
+    end
+    isnothing(sup) && return message
+    return discrete_form(message, sup).distribution
 end
 
 # Without propagation, a stochastic node one of whose other edges carries an unprojected raw
@@ -161,9 +186,17 @@ function raw_input_message(node, target, ctx, args)
     return TiltedJointMessage(nodefunction(node), nothing, inputs, names, findfirst(isequal(name), names), expectation_backend(ctx))
 end
 
-# The other edges' messages admit a joint site: one at least is a Gaussian, and the rest point masses
-joint_inputs_message(inputs) =
-    any(input -> input isa GaussianMessage, inputs) && all(input -> isnothing(input) || input isa Union{PointMass, GaussianMessage}, inputs)
+# The other edges' messages, apart from point masses, admit belief propagation's message, under
+# every form: Gaussians, whose joint site with the target is a Gaussian, or proper discrete
+# messages, which `logpdf` of the `TiltedJointMessage` sums over exactly. A continuous message of
+# another family, such as a Gamma, would take a quadrature per evaluation of the message and has
+# no joint site, so its message stays the expected log-density.
+function joint_inputs_message(inputs)
+    random = filter(input -> !isnothing(input) && !(input isa PointMass), inputs)
+    isempty(random) && return false
+    return all(input -> input isa GaussianMessage, random) ||
+        all(input -> input isa DiscreteDistribution && is_closed_form(input) && is_proper_message(input), random)
+end
 
 # The message towards `target`: the node's log-density with the target free, in expectation over
 # every other input
@@ -297,7 +330,7 @@ function deterministic_message(node, target, ctx, args, propagation = nothing)
     values = Dict(inputs)
     target isa Target{:out} && return pushforward_or_message(f, Tuple(map(key -> values[key], order)), ctx, propagation)
     haskey(values, :out) || return nothing
-    return pullback_message(f, values[:out], order, target, values, ctx, args, propagation)
+    return pullback_message(node, f, values[:out], order, target, values, ctx, args, propagation)
 end
 
 # The inputs of a `DeltaFn` named `(:in, 1)`, `(:in, 2)`, … in that order
@@ -315,13 +348,13 @@ function pushforward_message(f, inputs, ctx)
     return m isa Real ? NormalMeanVariance(m, V) : MvNormalMeanCovariance(m, V)
 end
 
-function pullback_message(f, outbound, order, target, values, ctx, args, propagation = nothing)
+function pullback_message(node, f, outbound, order, target, values, ctx, args, propagation = nothing)
     k = findfirst(isequal(target_key(target)), order)
     others = Tuple(key for key in order if key != target_key(target))
     isempty(others) && return single_pullback_message(f, outbound, args)
     # under cavity propagation, belief propagation's message, the factor integrated against the
-    # other inputs' messages, whose site the target's variable projects jointly
-    if !isnothing(propagation)
+    # other inputs' messages, unless one of them comes as a mean-field marginal in `args.q`
+    if !isnothing(propagation) && all(input -> last(input) isa PointMass, rule_inputs(node, args.q))
         inputs = map(key -> key == target_key(target) ? nothing : values[key], Tuple(order))
         joint_inputs_message(inputs) && return TiltedJointMessage(f, outbound, inputs, nothing, k, expectation_backend(ctx))
     end

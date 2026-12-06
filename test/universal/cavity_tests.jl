@@ -435,6 +435,112 @@ end
     @test_throws "unsupported domain" EA.domain(message)
 end
 
+@testitem "TiltedJointMessage: discrete messages by exact summation, and other messages by expectation" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, LogExpFunctions, MessagePassingRulesBase
+    using MessagePassingRulesBase: RuleArgs, RuleContext, Target, call_fallback, unwrap_fallback
+    import DeltaMessagePassingRules: ExpectationRuleFallback, LaplaceForm, MomentForm, NaturalGradientForm, TiltedJointMessage, site, same_message
+    import ExpectationApproximations as EA
+
+    struct TestSigmoid{T}
+        logit::T
+    end
+    BayesBase.logpdf(d::TestSigmoid, y) = y * d.logit - log1pexp(d.logit)
+    @define_factor_node(node = TestSigmoid, type = Stochastic, interfaces = [:out, :logit])
+
+    struct TestDiscreteSigmoid{T} <: DiscreteUnivariateDistribution
+        logit::T
+    end
+    Distributions.logpdf(d::TestDiscreteSigmoid, y::Real) = y * d.logit - log1pexp(d.logit)
+    Base.minimum(::TestDiscreteSigmoid) = 0
+    Base.maximum(::TestDiscreteSigmoid) = 1
+    @define_factor_node(node = TestDiscreteSigmoid, type = Stochastic, interfaces = [:out, :logit])
+
+    struct TestNormalPrec{M, T}
+        μ::M
+        τ::T
+    end
+    BayesBase.logpdf(d::TestNormalPrec, y) = (log(d.τ) - log(2π) - d.τ * (y - d.μ)^2) / 2
+    @define_factor_node(node = TestNormalPrec, type = Stochastic, interfaces = [:out, :μ, :τ])
+
+    ctx = RuleContext(expectation = EA.EADefault(16))
+    msg(prop, node, target, args) = first(unwrap_fallback(call_fallback(ExpectationRuleFallback(prop), node, target, nothing, ctx, args)))
+
+    # 1. Uniform Bernoulli(0.5) on TestSigmoid: exact sum-product cancels to a flat message under all propagation forms
+    cavity = NormalWeightedMeanPrecision(1.2, 0.8)
+    for form in (NaturalGradientForm(alpha = 1.0, beta = 0.0), LaplaceForm(), MomentForm())
+        m = msg(form, TestSigmoid, Target(:logit), RuleArgs(m = (out = Bernoulli(0.5),)))
+        @test m isa TiltedJointMessage
+        for z in (-3.0, 0.0, 2.5)
+            @test logpdf(m, z) ≈ log(0.5) atol = 1.0e-12
+        end
+        s = site(form, m, cavity).site
+        ξ, w = weightedmean_precision(s)
+        @test abs(ξ) < 1.0e-9
+        @test abs(w) < 1.0e-9
+    end
+
+    # 2. Non-uniform Bernoulli(0.8): exact marginal log(0.8 σ(z) + 0.2 (1 - σ(z)))
+    m_ng = msg(NaturalGradientForm(alpha = 1.0, beta = 0.0), TestSigmoid, Target(:logit), RuleArgs(m = (out = Bernoulli(0.8),)))
+    @test m_ng isa TiltedJointMessage
+    for z in (-2.0, 0.5, 3.0)
+        @test logpdf(m_ng, z) ≈ log(0.8 * logistic(z) + 0.2 * (1 - logistic(z))) atol = 1.0e-12
+    end
+    # Discrete equality in same_message (Categorical holds a Vector)
+    m_cat1 = msg(NaturalGradientForm(), TestSigmoid, Target(:logit), RuleArgs(m = (out = Categorical([0.3, 0.7]),)))
+    m_cat2 = msg(NaturalGradientForm(), TestSigmoid, Target(:logit), RuleArgs(m = (out = Categorical([0.3, 0.7]),)))
+    @test same_message(m_cat1, m_cat2)
+
+    # 2b. Forward BP message of a finite DiscreteUnivariateDistribution node towards :out is an exact closed-form DiscreteNonParametric
+    m_fwd = msg(NaturalGradientForm(), TestDiscreteSigmoid, Target(:out), RuleArgs(m = (logit = NormalMeanVariance(1.0, 2.0),)))
+    @test m_fwd isa DiscreteNonParametric
+    p_ref = first(EA.mean_cov(EA.GaussHermite(16), logistic, NormalMeanVariance(1.0, 2.0)))
+    @test mean(m_fwd) ≈ p_ref atol = 1.0e-8
+
+    # 2c. Where that message cannot be a finite DiscreteNonParametric, it stays the TiltedJointMessage:
+    # the node rejects the mean of its parameter, has no bounds, or has an unbounded support
+    struct TestCheckedSigmoid{T} <: DiscreteUnivariateDistribution
+        logit::T
+        TestCheckedSigmoid(logit::T) where {T} = abs(logit) > 10 ? throw(DomainError(logit)) : new{T}(logit)
+    end
+    Distributions.logpdf(d::TestCheckedSigmoid, y::Real) = y * d.logit - log1pexp(d.logit)
+    Base.minimum(::TestCheckedSigmoid) = 0
+    Base.maximum(::TestCheckedSigmoid) = 1
+    @define_factor_node(node = TestCheckedSigmoid, type = Stochastic, interfaces = [:out, :logit])
+    struct TestUnboundedSigmoid{T} <: DiscreteUnivariateDistribution
+        logit::T
+    end
+    Distributions.logpdf(d::TestUnboundedSigmoid, y::Real) = y * d.logit - log1pexp(d.logit)
+    @define_factor_node(node = TestUnboundedSigmoid, type = Stochastic, interfaces = [:out, :logit])
+    struct TestCountingSigmoid{T} <: DiscreteUnivariateDistribution
+        logit::T
+    end
+    Distributions.logpdf(d::TestCountingSigmoid, y::Real) = y * d.logit - log1pexp(d.logit)
+    Base.minimum(::TestCountingSigmoid) = 0
+    Base.maximum(::TestCountingSigmoid) = Inf
+    @define_factor_node(node = TestCountingSigmoid, type = Stochastic, interfaces = [:out, :logit])
+    for (node, logit) in ((TestCheckedSigmoid, NormalMeanVariance(20.0, 1.0)), (TestUnboundedSigmoid, NormalMeanVariance(1.0, 2.0)), (TestCountingSigmoid, NormalMeanVariance(1.0, 2.0)))
+        @test msg(NaturalGradientForm(), node, Target(:out), RuleArgs(m = (logit = logit,))) isa TiltedJointMessage
+    end
+    @test DeltaMessagePassingRules.is_proper_message(GammaShapeRate(2.0, 1.0))
+    @test !DeltaMessagePassingRules.is_proper_message(GammaShapeRate(-1.0, 1.0))
+    @test DeltaMessagePassingRules.is_proper_message(convert(ExponentialFamilyDistribution, Gamma(2.0, 1.0)))
+
+    # 3. A continuous message that is not a Gaussian, a Gamma precision, keeps the expected
+    # log-density under every form (RxInfer reports it as `:expectation_over_messages`): between two
+    # means it differs by E[τ] times half the difference of the squared residuals
+    α, β, y = 3.0, 2.0, 1.5
+    for form in (NaturalGradientForm(), LaplaceForm(), MomentForm())
+        m_gamma = msg(form, TestNormalPrec, Target(:μ), RuleArgs(m = (out = PointMass(y), τ = GammaShapeRate(α, β))))
+        @test !(m_gamma isa TiltedJointMessage)
+        @test logpdf(m_gamma, 0.5) - logpdf(m_gamma, 1.0) ≈ -(α / β) * ((y - 0.5)^2 - (y - 1.0)^2) / 2 rtol = 1.0e-6
+    end
+
+    # 4. Explicit mean-field (marginal in args.q) still works as expected
+    m_mf = msg(LaplaceForm(), TestNormalPrec, Target(:μ), RuleArgs(m = (out = PointMass(1.5),), q = (τ = Gamma(3.0, 0.5),)))
+    @test !(m_mf isa TiltedJointMessage)
+    @test isfinite(logpdf(m_mf, 1.0))
+end
+
 @testitem "PushforwardMessage and DeltaFn: the monotonicity check, and the messages of DeltaFn and of function nodes" tags = [:universal] begin
     using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, InverseFunctions, MessagePassingRulesBase
     using MessagePassingRulesBase: RuleArgs, RuleContext, Target, IndexedTarget, call_fallback, unwrap_fallback

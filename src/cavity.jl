@@ -51,6 +51,10 @@ function site(form, message, cavity, previous = nothing)
     ismissing(cavity) && return (; site = message, outcome = (; method = :waiting))
     cavity = seed_cavity(cavity)
     cavity isa GaussianMessage || return (; site = message, outcome = (; method = :passed))
+    return _project_cavity_site(form, message, cavity, previous)
+end
+
+function _project_cavity_site(form, message, cavity, previous)
     ξ, W = weightedmean_precision(cavity)
     logp = x -> insupport(message, x) ? logpdf(message, x) + gaussian_logkernel(ξ, W, x) : -Inf
     x0 = @something previous kernel_start(ξ, W)
@@ -407,9 +411,11 @@ the message as part of a product, its log-density is the integral computed by th
 `backend` over the messages of the other inputs, or by Laplace's method if one of them is
 improper.
 
-The messages of the other inputs must be Gaussians or point masses. If an input has a message of
-another family, or comes as a mean-field marginal, the node sends the expected log-density
-instead (see [`ExpectationRuleFallback`](@ref)).
+The messages of the other inputs must be Gaussians and point masses, or discrete messages and
+point masses. Over discrete messages the integral is an exact sum over their support, and the site
+is the projection of the message at the target alone. If an input has a message of another
+family, or comes as a mean-field marginal, the node sends the expected log-density instead (see
+[`ExpectationRuleFallback`](@ref)).
 """
 struct TiltedJointMessage{F, O, I, N, B}
     f::F
@@ -455,9 +461,12 @@ function site(form, message::TiltedJointMessage, cavity, previous = nothing)
     ismissing(cavity) && return (; site = message, outcome = (; method = :waiting))
     cavity = seed_cavity(cavity)
     cavity isa GaussianMessage || return (; site = message, outcome = (; method = :passed))
-    ξ, W = weightedmean_precision(cavity)
     free = joint_layout(message)
     densities = map(i -> message.inputs[i], free)
+    # purely discrete other inputs are marginalised by exact summation in `logpdf(message, x)`,
+    # leaving a univariate/vector log-density over the target alone
+    all(d -> d isa DiscreteDistribution, densities) && return _project_cavity_site(form, message, cavity, previous)
+    ξ, W = weightedmean_precision(cavity)
     # the target first, then the other free inputs, as one vector
     layout = (value_dimension(cavity), map(value_dimension, densities)...)
     logp = function (v)
@@ -505,6 +514,7 @@ compared by identity.
 """
 same_density(a, b, tol = 0) = a === b
 same_density(a::PointMass, b::PointMass, tol = 0) = mean(a) == mean(b)
+same_density(a::DiscreteDistribution, b::DiscreteDistribution, tol = 0) = a == b
 function same_density(a::GaussianMessage, b::GaussianMessage, tol = 0)
     (ξa, Wa), (ξb, Wb) = weightedmean_precision(a), weightedmean_precision(b)
     size(ξa) == size(ξb) || return false
@@ -624,8 +634,10 @@ const WeightedMeanGaussian = Union{NormalWeightedMeanPrecision, MvNormalWeighted
 message_logdensity(message::WeightedMeanGaussian, x) = ((ξ, W) = weightedmean_precision(message); gaussian_logkernel(ξ, W, x))
 message_logdensity(message, x) = logpdf(message, x)
 
-# Whether a message has a normaliser: a Gaussian kernel with a positive definite precision
+# Whether a message has a normaliser: a proper Gaussian, GammaShapeRate, or EF distribution
 is_proper_message(message::WeightedMeanGaussian) = ((_, W) = weightedmean_precision(message); W isa Real ? W > 0 : isposdef(Symmetric(Matrix(W))))
+is_proper_message(message::GammaShapeRate) = shape(message) > 0 && rate(message) > 0
+is_proper_message(message::ExponentialFamilyDistribution) = isproper(message)
 is_proper_message(message) = true
 
 # The log of a weighted-mean Gaussian's normaliser, `log ∫ exp(ξᵀx - xᵀWx/2) dx`: what the kernel
