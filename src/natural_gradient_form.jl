@@ -180,7 +180,8 @@ function closed_form_target_of(message, q)
 end
 
 # `x ↦ ℓ(x)`, once per message: a pushforward prepares its density
-log_density_function(message) = x -> message_logdensity(message, x)
+log_density_function(message::NodeFunctionLogPdf) = message.logpdf
+log_density_function(message) = Base.Fix1(message_logdensity, message)
 
 # A constant less, so that the products with `ℓ` do not cancel: `ℓ` at the mean, where it is finite
 function reference_value(ℓ, m)
@@ -215,15 +216,98 @@ function target_covariances(ℓ, A, x0, prepared)
     return e[3:(n + 2)] .- e[(n + 3):end] .* e[2]
 end
 
-# Stein's lemma: the covariances of `ℓ` with `x - m` and `(x - m)(x - m)ᵀ`
-function gaussian_target(ℓ, q, backend)
-    m, Σ = mean_cov(q)
-    prepared = prepare_target(backend, q)
-    if m isa Real
-        c = target_covariances(ℓ, x -> [x - m, (x - m)^2], m, prepared)
-        Λ = -c[2] / Σ^2
-        return [c[1] / Σ + Λ * m, -Λ / 2]
+# Zero-allocation scalar Stein's lemma over a prepared point set (same NaN/-Inf mass guard as
+# `target_covariances`, without per-point vector allocations)
+function scalar_gaussian_target_points(ℓ::F, m::T, v::T, points, weights) where {F, T <: AbstractFloat}
+    ℓ0 = reference_value(ℓ, m)
+    mass = zero(T)
+    s0 = zero(T)
+    s1 = zero(T)
+    s2 = zero(T)
+    a1 = zero(T)
+    a2 = zero(T)
+    @inbounds for k in eachindex(points, weights)
+        x = convert(T, points[k])
+        w = convert(T, weights[k])
+        l = ℓ(x) - ℓ0
+        isfinite(l) || continue
+        d = x - m
+        d2 = d * d
+        mass += w
+        s0 += w * l
+        s1 += w * d * l
+        s2 += w * d2 * l
+        a1 += w * d
+        a2 += w * d2
     end
+    1 - mass <= 1.0e-6 || return (T(NaN), T(NaN))
+    inv_m = inv(mass)
+    e_l = s0 * inv_m
+    c1 = s1 * inv_m - (a1 * inv_m) * e_l
+    c2 = s2 * inv_m - (a2 * inv_m) * e_l
+    Λ = -c2 / (v * v)
+    return (c1 / v + Λ * m, -Λ / 2)
+end
+
+# Zero-allocation scalar Stein's lemma directly over Gauss–Hermite standard nodes (skips
+# `prepare_expectation`'s `m .+ σ .* rule.nodes` heap allocation as well)
+function scalar_gaussian_target_gh(ℓ::F, m::T, v::T, rule::EA.GaussHermite) where {F, T <: AbstractFloat}
+    σ = sqrt(v)
+    ℓ0 = reference_value(ℓ, m)
+    nodes = rule.nodes
+    weights = rule.weights
+    mass = zero(T)
+    s0 = zero(T)
+    s1 = zero(T)
+    s2 = zero(T)
+    a1 = zero(T)
+    a2 = zero(T)
+    @inbounds for k in eachindex(nodes, weights)
+        d = σ * convert(T, nodes[k])
+        w = convert(T, weights[k])
+        l = ℓ(m + d) - ℓ0
+        isfinite(l) || continue
+        d2 = d * d
+        mass += w
+        s0 += w * l
+        s1 += w * d * l
+        s2 += w * d2 * l
+        a1 += w * d
+        a2 += w * d2
+    end
+    1 - mass <= 1.0e-6 || return (T(NaN), T(NaN))
+    inv_m = inv(mass)
+    e_l = s0 * inv_m
+    c1 = s1 * inv_m - (a1 * inv_m) * e_l
+    c2 = s2 * inv_m - (a2 * inv_m) * e_l
+    Λ = -c2 / (v * v)
+    return (c1 / v + Λ * m, -Λ / 2)
+end
+
+function scalar_gaussian_target_tuple(ℓ::F, q, backend) where {F}
+    m, Σ = mean_cov(q)
+    T = promote_type(typeof(float(m)), typeof(float(Σ)))
+    mf, vf = convert(T, m), convert(T, Σ)
+    if backend isa EA.GaussHermite
+        return scalar_gaussian_target_gh(ℓ, mf, vf, backend)
+    end
+    prepared = prepare_target(backend, q)
+    if prepared isa BayesBase.ExpectationPointSet
+        return scalar_gaussian_target_points(ℓ, mf, vf, prepared.points, prepared.weights)
+    end
+    c = target_covariances(ℓ, x -> [x - mf, (x - mf)^2], mf, prepared)
+    Λ = -c[2] / (vf * vf)
+    return (c[1] / vf + Λ * mf, -Λ / 2)
+end
+
+# Stein's lemma: the covariances of `ℓ` with `x - m` and `(x - m)(x - m)ᵀ`
+function gaussian_target(ℓ::F, q, backend) where {F}
+    m, Σ = mean_cov(q)
+    if m isa Real
+        η1, η2 = scalar_gaussian_target_tuple(ℓ, q, backend)
+        return [η1, η2]
+    end
+    prepared = prepare_target(backend, q)
     k = length(m)
     c = target_covariances(ℓ, x -> (d = x - m; vcat(d, vec(d * d'))), m, prepared)
     all(isfinite, c) || return fill(NaN, k + k^2)
@@ -391,6 +475,13 @@ function site(form::NaturalGradientForm, message, cavity, previous = nothing)
         return (; site = message, outcome = (; method = :waiting))
     end
     cavity = seed_cavity(cavity)
+    if cavity isa UnivariateNormalDistributionsFamily
+        if !closed
+            return natural_gradient_step_scalar_gaussian(form, message, cavity, previous)
+        elseif message isa UnivariateNormalDistributionsFamily
+            return (; site = message, outcome = (; method = :closed_form))
+        end
+    end
     family = family_parameters(cavity)
     if isnothing(family)
         closed && return (; site = site_representation(message), outcome = (; method = :closed_form))
@@ -410,9 +501,92 @@ site(form::NaturalGradientForm, message::TiltedJointMessage, cavity, previous = 
 function natural_gradient_site(form, message, cavity, previous)
     ismissing(cavity) && return (; site = message, outcome = (; method = :waiting))
     cavity = seed_cavity(cavity)
+    cavity isa UnivariateNormalDistributionsFamily && return natural_gradient_step_scalar_gaussian(form, message, cavity, previous)
     family = family_parameters(cavity)
     isnothing(family) && return (; site = message, outcome = (; method = :passed))
     return natural_gradient_step(form, message, family, previous)
+end
+
+# Scalar target helper: avoids the 2-element Vector allocation for built-in raw message types,
+# while still dispatching through `natural_gradient_target` for user/extension message types.
+function natural_gradient_target_scalar(message::Union{NodeFunctionLogPdf, PushforwardMessage, ContinuousUnivariateLogPdf}, q::UnivariateNormalDistributionsFamily, backend)
+    target = closed_form_target_of(message, q)
+    isnothing(target) && return scalar_gaussian_target_tuple(log_density_function(message), q, backend)
+    return (float(target[1]), float(target[2]))
+end
+function natural_gradient_target_scalar(message, q::UnivariateNormalDistributionsFamily, backend)
+    target = natural_gradient_target(message, q, backend)
+    return (float(target[1]), float(target[2]))
+end
+
+@inline isproper_scalar_gaussian(x1, x2) = isfinite(x1) && isfinite(x2) && x2 < zero(x2)
+
+# Scalar univariate-Gaussian fast path of `natural_gradient_step`: performs all arithmetic in
+# scalar registers with zero intermediate Vector allocations, keeping the same `outcome` schema.
+function natural_gradient_step_scalar_gaussian(form::NaturalGradientForm, message, cavity::UnivariateNormalDistributionsFamily, previous)
+    ξc, Wc = weightedmean_precision(cavity)
+    T = promote_type(typeof(float(ξc)), typeof(float(Wc)), typeof(form.alpha))
+    ηc1 = convert(T, ξc)
+    ηc2 = -convert(T, Wc) / 2
+    if previous isa NamedTuple && haskey(previous, :η) && haskey(previous, :velocity) && length(previous.η) == 2
+        kept1 = convert(T, previous.η[1])
+        kept2 = convert(T, previous.η[2])
+        v1 = convert(T, previous.velocity[1])
+        v2 = convert(T, previous.velocity[2])
+        n = get(previous, :iterations, 0)
+    else
+        kept1 = zero(T)
+        kept2 = zero(T)
+        v1 = zero(T)
+        v2 = zero(T)
+        n = 0
+    end
+    η1, η2, shrunk = kept1, kept2, false
+    halvings = 0
+    while !isproper_scalar_gaussian(ηc1 + η1, ηc2 + η2)
+        halvings += 1
+        if halvings > MAX_HALVINGS
+            return (; site = nothing, outcome = (; method = :natural_gradient, converged = false, iterations = n, η = T[kept1, kept2], velocity = T[zero(T), zero(T)]))
+        end
+        η1 /= 2
+        η2 /= 2
+        v1 = zero(T)
+        v2 = zero(T)
+        shrunk = true
+    end
+    q = NormalWeightedMeanPrecision(ηc1 + η1, -2 * (ηc2 + η2))
+    t1, t2 = natural_gradient_target_scalar(message, q, form.backend)
+    if !(isfinite(t1) && isfinite(t2))
+        changed = shrunk || n == 0
+        return (;
+            site = changed ? NormalWeightedMeanPrecision(η1, -2 * η2) : nothing,
+            outcome = (; method = :nonfinite, converged = false, iterations = n, η = changed ? T[η1, η2] : T[kept1, kept2], velocity = T[zero(T), zero(T)]),
+        )
+    end
+    d1, d2 = t1 - η1, t2 - η2
+    converged = hypot(d1, d2) <= form.tol * (1 + hypot(η1, η2))
+    s1 = form.beta * v1 + form.alpha * d1
+    s2 = form.beta * v2 + form.alpha * d2
+    if !isinf(form.max_step)
+        sn = hypot(s1, s2)
+        if sn > form.max_step
+            scale = form.max_step / sn
+            s1 *= scale
+            s2 *= scale
+        end
+    end
+    halvings = 0
+    while !isproper_scalar_gaussian(ηc1 + η1 + s1, ηc2 + η2 + s2)
+        halvings += 1
+        if halvings > MAX_HALVINGS
+            return (; site = NormalWeightedMeanPrecision(η1, -2 * η2), outcome = (; method = :natural_gradient, converged = false, iterations = n + 1, η = T[η1, η2], velocity = T[zero(T), zero(T)]))
+        end
+        s1 /= 2
+        s2 /= 2
+    end
+    η1 += s1
+    η2 += s2
+    return (; site = NormalWeightedMeanPrecision(η1, -2 * η2), outcome = (; method = :natural_gradient, converged, iterations = n + 1, η = T[η1, η2], velocity = T[s1, s2]))
 end
 
 # The edge's last site and velocity, where the previous outcome has them in the same family

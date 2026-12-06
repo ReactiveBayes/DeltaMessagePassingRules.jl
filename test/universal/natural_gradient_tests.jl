@@ -403,3 +403,56 @@ end
     @test first(unwrap_outcome(call_energy_fallback(ExpectationRuleFallback(LaplaceForm()), Observation, nothing, ctx, args))) ≈
         first(unwrap_outcome(cavity_energy(LaplaceForm(), Observation, ctx, args)))
 end
+
+@testitem "NaturalGradientForm: scalar Gaussian target and step fast path" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily
+    using MessagePassingRulesBase: NodeFunctionLogPdf
+    import DeltaMessagePassingRules: NaturalGradientForm, site, natural_gradient_step, family_parameters,
+        scalar_gaussian_target_tuple, target_covariances, prepare_target, log_density_function, PulledBack
+    import ExpectationApproximations as EA
+
+    # Scalar Stein fast path agrees with generic `target_covariances` across backends and edge cases
+    ℓ_smooth(x) = 2.0 * x - exp(0.5 * x) - 0.1 * x^2
+    ℓ_tail(x) = x > 6.0 ? -Inf : -0.5 * (x - 0.3)^2
+    ℓ_bad(x) = abs(x) < 1.0 ? -Inf : -x^2
+    q = NormalWeightedMeanPrecision(0.4, 1.8)
+    m, v = mean_var(q)
+    for ℓ in (ℓ_smooth, ℓ_tail, ℓ_bad), backend in (EA.GaussHermite(9), EA.EADefault(9), nothing)
+        t1, t2 = scalar_gaussian_target_tuple(ℓ, q, backend)
+        c = target_covariances(ℓ, x -> [x - m, (x - m)^2], m, prepare_target(backend, q))
+        Λ = -c[2] / v^2
+        ref = [c[1] / v + Λ * m, -Λ / 2]
+        if all(isnan, ref)
+            @test isnan(t1) && isnan(t2)
+        else
+            @test [t1, t2] ≈ ref rtol = 1.0e-12
+        end
+    end
+
+    # Scalar Gaussian site fast path agrees with generic `natural_gradient_step` (momentum, clipping, halving, nonfinite)
+    cavity = NormalWeightedMeanPrecision(0.3, 1.5)
+    raw = NodeFunctionLogPdf(PulledBack(x -> 0.675 * x + 0.325 * sqrt(x * x + 0.09), NormalWeightedMeanPrecision(-0.2, 2.0)))
+    for form in (
+            NaturalGradientForm(alpha = 0.5, beta = 0.2, backend = EA.GaussHermite(9)),
+            NaturalGradientForm(alpha = 1.0, beta = 0.0, max_step = 0.15, backend = EA.GaussHermite(9)),
+            NaturalGradientForm(alpha = 1.0, beta = 0.0, backend = nothing),
+        )
+        r_fast = site(form, raw, cavity)
+        r_gen = natural_gradient_step(form, raw, family_parameters(cavity), nothing)
+        @test collect(weightedmean_precision(r_fast.site)) ≈ collect(weightedmean_precision(r_gen.site)) rtol = 1.0e-12
+        @test r_fast.outcome.η ≈ r_gen.outcome.η rtol = 1.0e-12
+        @test r_fast.outcome.velocity ≈ r_gen.outcome.velocity rtol = 1.0e-12
+        # second step with momentum / previous state
+        r_fast2 = site(form, raw, cavity, r_fast.outcome)
+        r_gen2 = natural_gradient_step(form, raw, family_parameters(cavity), r_gen.outcome)
+        @test collect(weightedmean_precision(r_fast2.site)) ≈ collect(weightedmean_precision(r_gen2.site)) rtol = 1.0e-12
+        @test r_fast2.outcome.η ≈ r_gen2.outcome.η rtol = 1.0e-12
+        @test r_fast2.outcome.velocity ≈ r_gen2.outcome.velocity rtol = 1.0e-12
+    end
+
+    # Zero heap allocations for scalar Gauss–Hermite target evaluation on a concrete PulledBack message
+    gh = EA.GaussHermite(9)
+    alloc_target(msg, belief, backend) = @allocated scalar_gaussian_target_tuple(log_density_function(msg), belief, backend)
+    alloc_target(raw, q, gh)
+    @test alloc_target(raw, q, gh) == 0
+end
