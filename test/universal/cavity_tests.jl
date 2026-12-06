@@ -414,8 +414,8 @@ end
         InversePushforwardLogPdf, MonotonePushforwardLogPdf, PulledBack, is_monotone
     import ExpectationApproximations as EA
 
-    hlr(x) = 0.675 * x + 0.325 * sqrt(x * x + 0.09) - 0.325 * 0.30
-    hlr_inv(y) = (yt = y + 0.325 * 0.30; (0.675 * yt - 0.325 * sqrt(yt * yt + 0.35 * 0.09)) / 0.35)
+    hlr(x) = 0.675 * x + 0.325 * sqrt(x * x + 0.09) - 0.325 * 0.3
+    hlr_inv(y) = (yt = y + 0.325 * 0.3; (0.675 * yt - 0.325 * sqrt(yt * yt + 0.35 * 0.09)) / 0.35)
     InverseFunctions.inverse(::typeof(hlr)) = hlr_inv
 
     # Zero-allocation scalar `is_monotone` across monotone, decreasing, saturating, and non-monotone functions
