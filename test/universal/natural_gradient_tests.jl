@@ -465,3 +465,39 @@ end
     steps(form, message, cavity, first_step.outcome)
     @test steps(form, message, cavity, first_step.outcome) <= 1024
 end
+
+@testitem "NaturalGradientForm: Gamma family_target and cavity_step in static parameters" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, StaticArrays
+    import DeltaMessagePassingRules: NaturalGradientForm, site, family_target, target_covariances, prepare_target, flat_statistics, TiltedJointMessage
+    import ExpectationApproximations as EA
+
+    ℓ_smooth(x) = 0.5 * log(x) - 0.5 * x * 12.5 - 0.05 * x^2
+    ℓ_tail(x) = x > 100.0 ? -Inf : 0.5 * log(x) - 2.0 * x
+    ℓ_hole(x) = x < 5.0 ? -Inf : -x
+    for (q, rtol) in ((Gamma(2.0, 0.5), 1.0e-12), (GammaShapeRate(25.0, 250_000.0), 1.0e-8))
+        ef = convert(ExponentialFamilyDistribution, q)
+        statistics = x -> flat_statistics(sufficientstatistics(ef, x))
+        for ℓ in (ℓ_smooth, ℓ_tail, ℓ_hole), backend in (EA.UnconstrainedLegendre(6), EA.EADefault(), nothing)
+            target = family_target(ℓ, q, backend)
+            expected = fisherinformation(ef) \ target_covariances(ℓ, statistics, mean(q), prepare_target(backend, q))
+            @test target isa SVector{2}
+            if all(isnan, expected)
+                @test all(isnan, target)
+            else
+                @test collect(target) ≈ expected rtol = rtol
+            end
+        end
+    end
+
+    # Gamma site update with a TiltedJointMessage keeps static parameters across iterations
+    f(; out, z, γ) = logpdf(Normal((z - 80.0)^2, 1.0 / sqrt(γ)), out)
+    tjm = TiltedJointMessage(f, nothing, (PointMass(3600.0), NormalMeanVariance(20.0, 4.0), nothing), (:out, :z, :γ), 3, EA.EADefault())
+    cavity = GammaShapeRate(25.0, 250_000.0)
+    form = NaturalGradientForm(alpha = 0.5, beta = 0.2)
+    step1 = site(form, tjm, cavity)
+    @test step1.site isa GammaShapeRate
+    @test step1.outcome.η isa SVector{2}
+    step2 = site(form, tjm, cavity, step1.outcome)
+    @test step2.outcome.η isa SVector{2}
+    @test step2.outcome.iterations == 2
+end

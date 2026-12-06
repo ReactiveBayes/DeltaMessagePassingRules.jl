@@ -596,3 +596,67 @@ end
         @test isfinite(logpdf(message, -1.0))
     end
 end
+
+@testitem "TiltedJointMessage: prepared log-density, duals, product sets, and allocations" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, ForwardDiff
+    import DeltaMessagePassingRules: TiltedJointMessage, log_density_function
+    import ExpectationApproximations as EA
+
+    # 1. Single-free Gaussian input (stochastic node): matches EA.tilted_mean_cov to machine precision
+    # and the analytic integral log N(y | x + m_b, 1 + v_b) to GaussHermite(16) accuracy
+    f_gauss(; out, a, b) = logpdf(Normal(a + b, 1.0), out)
+    d_b = NormalWeightedMeanPrecision(0.4, 0.5)
+    tjm_gauss = TiltedJointMessage(f_gauss, nothing, (PointMass(1.5), nothing, d_b), (:out, :a, :b), 2, EA.EADefault())
+    lp_gauss = log_density_function(tjm_gauss)
+    m_b, v_b = mean_var(d_b)
+    ref_gauss(x) = first(EA.tilted_mean_cov(EA.EADefault(), b -> f_gauss(out = 1.5, a = x, b = b), d_b))
+    for x in (-1.0, 0.5, 2.3)
+        expected = logpdf(Normal(x + m_b, sqrt(1.0 + v_b)), 1.5)
+        @test lp_gauss(x) ≈ ref_gauss(x) rtol = 1.0e-12
+        @test logpdf(tjm_gauss, x) ≈ ref_gauss(x) rtol = 1.0e-12
+        @test lp_gauss(x) ≈ expected rtol = 1.0e-4
+        # ForwardDiff derivative matches tilted_mean_cov's derivative to 1e-12 (including changing max terms)
+        @test ForwardDiff.derivative(lp_gauss, x) ≈ ForwardDiff.derivative(ref_gauss, x) rtol = 1.0e-12
+        @test ForwardDiff.derivative(y -> logpdf(tjm_gauss, y), x) ≈ ForwardDiff.derivative(ref_gauss, x) rtol = 1.0e-12
+        @test ForwardDiff.derivative(lp_gauss, x) ≈ (1.5 - (x + m_b)) / (1.0 + v_b) rtol = 2.0e-3
+    end
+    eval_alloc(lp, x) = @allocated lp(x)
+    eval_alloc(lp_gauss, 0.5)
+    @test eval_alloc(lp_gauss, 0.5) == 0
+
+    # 2. Single-free discrete input, including a degenerate zero-weight outcome
+    f_disc(; out, x, z) = z ? logpdf(Normal(x + 1.0, 1.0), out) : logpdf(Normal(x - 1.0, 1.0), out)
+    for p in (0.3, 1.0, 0.0)
+        tjm_disc = TiltedJointMessage(f_disc, nothing, (PointMass(0.7), nothing, Bernoulli(p)), (:out, :x, :z), 2, EA.EADefault())
+        lp_disc = log_density_function(tjm_disc)
+        exact(x) = log((1 - p) * pdf(Normal(x - 1.0, 1.0), 0.7) + p * pdf(Normal(x + 1.0, 1.0), 0.7))
+        @test lp_disc(0.2) ≈ exact(0.2) rtol = 1.0e-12
+        @test ForwardDiff.derivative(lp_disc, 0.2) ≈ ForwardDiff.derivative(exact, 0.2) rtol = 1.0e-12
+    end
+
+    # 3. Two free inputs (`ExpectationProductPointSet`): exact match with EA.tilted_mean_cov
+    f_two(; out, a, b, c) = logpdf(Normal(a + b + c, 1.0), out)
+    d_b2, d_c2 = NormalMeanVariance(0.3, 1.5), NormalMeanVariance(-0.2, 0.8)
+    tjm_two = TiltedJointMessage(
+        f_two, nothing,
+        (PointMass(1.2), nothing, d_b2, d_c2),
+        (:out, :a, :b, :c), 2, EA.EADefault(8),
+    )
+    lp_two = log_density_function(tjm_two)
+    ref_two(x) = first(EA.tilted_mean_cov(EA.EADefault(8), bc -> f_two(out = 1.2, a = x, b = bc[1], c = bc[2]), FactorizedJoint((d_b2, d_c2))))
+    @test lp_two(0.4) ≈ ref_two(0.4) rtol = 1.0e-12
+    @test ForwardDiff.derivative(lp_two, 0.4) ≈ ForwardDiff.derivative(ref_two, 0.4) rtol = 1.0e-12
+    eval_alloc(lp_two, 0.4)
+    @test eval_alloc(lp_two, 0.4) == 0
+
+    # 4. Deterministic node pullback (`outbound !== nothing`)
+    out_msg = NormalMeanVariance(2.0, 1.0)
+    d_det = NormalMeanVariance(0.5, 1.5)
+    tjm_det = TiltedJointMessage((a, b) -> a + b, out_msg, (nothing, d_det), nothing, 1, EA.EADefault())
+    lp_det = log_density_function(tjm_det)
+    ref_det(x) = first(EA.tilted_mean_cov(EA.EADefault(), b -> logpdf(out_msg, x + b), d_det))
+    @test lp_det(0.3) ≈ ref_det(0.3) rtol = 1.0e-12
+    @test ForwardDiff.derivative(lp_det, 0.3) ≈ ForwardDiff.derivative(ref_det, 0.3) rtol = 1.0e-12
+    eval_alloc(lp_det, 0.3)
+    @test eval_alloc(lp_det, 0.3) == 0
+end
