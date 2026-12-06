@@ -496,6 +496,35 @@ end
     p_ref = first(EA.mean_cov(EA.GaussHermite(16), logistic, NormalMeanVariance(1.0, 2.0)))
     @test mean(m_fwd) ≈ p_ref atol = 1.0e-8
 
+    # 2c. Where that message cannot be a finite DiscreteNonParametric, it stays the TiltedJointMessage:
+    # the node rejects the mean of its parameter, has no bounds, or has an unbounded support
+    struct TestCheckedSigmoid{T} <: DiscreteUnivariateDistribution
+        logit::T
+        TestCheckedSigmoid(logit::T) where {T} = abs(logit) > 10 ? throw(DomainError(logit)) : new{T}(logit)
+    end
+    Distributions.logpdf(d::TestCheckedSigmoid, y::Real) = y * d.logit - log1pexp(d.logit)
+    Base.minimum(::TestCheckedSigmoid) = 0
+    Base.maximum(::TestCheckedSigmoid) = 1
+    @define_factor_node(node = TestCheckedSigmoid, type = Stochastic, interfaces = [:out, :logit])
+    struct TestUnboundedSigmoid{T} <: DiscreteUnivariateDistribution
+        logit::T
+    end
+    Distributions.logpdf(d::TestUnboundedSigmoid, y::Real) = y * d.logit - log1pexp(d.logit)
+    @define_factor_node(node = TestUnboundedSigmoid, type = Stochastic, interfaces = [:out, :logit])
+    struct TestCountingSigmoid{T} <: DiscreteUnivariateDistribution
+        logit::T
+    end
+    Distributions.logpdf(d::TestCountingSigmoid, y::Real) = y * d.logit - log1pexp(d.logit)
+    Base.minimum(::TestCountingSigmoid) = 0
+    Base.maximum(::TestCountingSigmoid) = Inf
+    @define_factor_node(node = TestCountingSigmoid, type = Stochastic, interfaces = [:out, :logit])
+    for (node, logit) in ((TestCheckedSigmoid, NormalMeanVariance(20.0, 1.0)), (TestUnboundedSigmoid, NormalMeanVariance(1.0, 2.0)), (TestCountingSigmoid, NormalMeanVariance(1.0, 2.0)))
+        @test msg(NaturalGradientForm(), node, Target(:out), RuleArgs(m = (logit = logit,))) isa TiltedJointMessage
+    end
+    @test DeltaMessagePassingRules.is_proper_message(GammaShapeRate(2.0, 1.0))
+    @test !DeltaMessagePassingRules.is_proper_message(GammaShapeRate(-1.0, 1.0))
+    @test DeltaMessagePassingRules.is_proper_message(convert(ExponentialFamilyDistribution, Gamma(2.0, 1.0)))
+
     # 3. A continuous message that is not a Gaussian, a Gamma precision, keeps the expected
     # log-density under every form (RxInfer reports it as `:expectation_over_messages`): between two
     # means it differs by E[τ] times half the difference of the squared residuals

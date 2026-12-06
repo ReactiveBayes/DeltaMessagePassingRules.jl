@@ -442,15 +442,12 @@ joint_values(message::TiltedJointMessage, x, others, free) =
 
 BayesBase.insupport(::TiltedJointMessage, x) = true
 
-_expectation_density(d::ExponentialFamilyDistribution) = convert(Distribution, d)
-_expectation_density(d) = d
-
 function BayesBase.logpdf(message::TiltedJointMessage, x)
     free = joint_layout(message)
     densities = map(i -> message.inputs[i], free)
     logf = others -> joint_logfactor(message, joint_values(message, x, others, free))
     if all(density -> is_closed_form(density) && is_proper_message(density), densities)
-        return first(EA.tilted_mean_cov(message.backend, logf, FactorizedJoint(map(_expectation_density, densities))))
+        return first(EA.tilted_mean_cov(message.backend, logf, FactorizedJoint(densities)))
     end
     # an improper or a raw message among them, which no backend has points for: the integral of
     # the tilted density by Laplace's method
