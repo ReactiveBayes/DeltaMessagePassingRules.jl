@@ -50,6 +50,7 @@ using DomainSets: DomainSets
 using LinearAlgebra: LinearAlgebra, Symmetric, cholesky, dot, isposdef, issuccess, logdet, norm, tr
 using ForwardDiff: ForwardDiff
 using InverseFunctions: InverseFunctions
+using StaticArrays: SVector
 using Compat: @compat
 
 export DeltaFn, DeltaApproximation, is_delta_node_compatible, DetLinear

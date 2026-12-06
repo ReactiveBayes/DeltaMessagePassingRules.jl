@@ -420,3 +420,48 @@ end
     allocations(message, cavity)
     @test allocations(message, cavity) == 0
 end
+
+@testitem "NaturalGradientForm: a univariate site steps in static parameters, as the vector computation does" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, StaticArrays
+    using MessagePassingRulesBase: NodeFunctionLogPdf
+    import DeltaMessagePassingRules: NaturalGradientForm, site, gaussian_target, target_covariances, prepare_target, family_parameters, PulledBack
+    import ExpectationApproximations as EA
+
+    # Stein's lemma in one pass, against the covariances of the vector computation, where `ℓ` is
+    # smooth, not finite in a tail, or not finite near the mean
+    ℓ_smooth(x) = 2.0 * x - exp(0.5 * x) - 0.1 * x^2
+    ℓ_tail(x) = x > 6.0 ? -Inf : -0.5 * (x - 0.3)^2
+    ℓ_hole(x) = abs(x) < 1.0 ? -Inf : -x^2
+    q = NormalWeightedMeanPrecision(0.4, 1.8)
+    m, v = mean_var(q)
+    for ℓ in (ℓ_smooth, ℓ_tail, ℓ_hole), backend in (EA.GaussHermite(9), EA.EADefault(9), nothing)
+        target = gaussian_target(ℓ, q, backend)
+        c = target_covariances(ℓ, x -> [x - m, (x - m)^2], m, prepare_target(backend, q))
+        Λ = -c[2] / v^2
+        expected = [c[1] / v + Λ * m, -Λ / 2]
+        @test target isa SVector{2}
+        if all(isnan, expected)
+            @test all(isnan, target)
+        else
+            @test collect(target) ≈ expected rtol = 1.0e-12
+        end
+    end
+    @test family_parameters(q)[2] isa SVector{2}
+    @test family_parameters(Gamma(2.0, 0.5))[2] isa SVector{2}
+
+    # a step and the next allocate little more than the outcome: about 200 bytes, by the Julia
+    # version, where parameters in vectors took about 8 kB
+    form = NaturalGradientForm(alpha = 0.5, beta = 0.2, backend = EA.GaussHermite(9))
+    message = NodeFunctionLogPdf(PulledBack(x -> 0.675 * x + 0.325 * sqrt(x * x + 0.09), NormalWeightedMeanPrecision(-0.2, 2.0)))
+    cavity = NormalWeightedMeanPrecision(0.3, 1.5)
+    first_step = site(form, message, cavity)
+    @test first_step.outcome.η isa SVector{2}
+    second_step = site(form, message, cavity, first_step.outcome)
+    @test second_step.outcome.iterations == 2
+    # an outcome that kept its parameters in a vector, from an earlier version, still continues
+    vector_outcome = merge(first_step.outcome, (; η = collect(first_step.outcome.η), velocity = collect(first_step.outcome.velocity)))
+    @test site(form, message, cavity, vector_outcome).outcome.η ≈ second_step.outcome.η
+    steps(form, message, cavity, previous) = @allocated site(form, message, cavity, previous)
+    steps(form, message, cavity, first_step.outcome)
+    @test steps(form, message, cavity, first_step.outcome) <= 1024
+end

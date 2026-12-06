@@ -100,6 +100,19 @@ function MessagePassingRulesBase.call_fallback(fallback::ExpectationRuleFallback
     return stochastic_message(node, target, ctx, args, fallback.propagation)
 end
 
+# A `DeltaFn`, compiled for its type, which Julia does not specialise on where it is passed through;
+# whose inputs come as messages in order: no need to order them by name
+function MessagePassingRulesBase.call_fallback(fallback::ExpectationRuleFallback, node::Type{N}, target::Union{Target, IndexedTarget}, algorithm, ctx, args) where {N <: DeltaFn}
+    instance = ctx.node
+    if !isnothing(instance) && isempty(rule_inputs(N, args.q))
+        f = getnodefn(instance, Target(:out))
+        ms = rule_inputs(N, args.m)
+        target isa Target{:out} && !isempty(ms) && ordered_inputs(ms) && return pushforward_or_message(f, map(last, ms), ctx, fallback.propagation)
+        target == IndexedTarget(:in, 1) && length(ms) == 1 && first(only(ms)) === :out && return single_pullback_message(f, last(only(ms)), args)
+    end
+    return deterministic_message(N, target, ctx, args, fallback.propagation)
+end
+
 # The backend the fallback computes its expectations with: the context's, which RxInfer sets with
 # its `context` option.
 function expectation_backend(ctx)
@@ -337,13 +350,18 @@ function deterministic_message(node, target, ctx, args, propagation = nothing)
     order = input_order(node, map(first, inputs), target)
     isnothing(order) && return nothing
     values = Dict(inputs)
-    if target isa Target{:out}
-        inputs = map(key -> values[key], order)
-        (isnothing(propagation) || all(input -> input isa PointMass, inputs)) && return pushforward_message(f, inputs, ctx)
-        return PushforwardMessage(f, Tuple(inputs), expectation_backend(ctx))
-    end
+    target isa Target{:out} && return pushforward_or_message(f, Tuple(map(key -> values[key], order)), ctx, propagation)
     haskey(values, :out) || return nothing
     return pullback_message(node, f, values[:out], order, target, values, ctx, args, propagation)
+end
+
+# The inputs of a `DeltaFn` named `(:in, 1)`, `(:in, 2)`, … in that order
+ordered_inputs(ms::Tuple) = all(i -> first(ms[i]) == (:in, i), eachindex(ms))
+
+# Towards `out`: the moment-matched pushforward, or under cavity propagation the pushforward itself
+function pushforward_or_message(f, inputs::Tuple, ctx, propagation)
+    (isnothing(propagation) || all(input -> input isa PointMass, inputs)) && return pushforward_message(f, inputs, ctx)
+    return PushforwardMessage(f, inputs, expectation_backend(ctx))
 end
 
 function pushforward_message(f, inputs, ctx)
@@ -355,14 +373,7 @@ end
 function pullback_message(node, f, outbound, order, target, values, ctx, args, propagation = nothing)
     k = findfirst(isequal(target_key(target)), order)
     others = Tuple(key for key in order if key != target_key(target))
-    if isempty(others)
-        density = NodeFunctionLogPdf(PulledBack(f, outbound))
-        logscale = outbound_logscale(args)
-        isnothing(logscale) && return density
-        # the message on out at f(x): its log scale, and a normaliser in x that is unknown; a
-        # message in weighted-mean form enters as its kernel, which lacks its own normaliser
-        return with_logscale(density, isdefined_logscale(logscale) ? UndefinedLogScale(:unnormalised_product, logscale + kernel_correction(outbound)) : logscale)
-    end
+    isempty(others) && return single_pullback_message(f, outbound, args)
     # under cavity propagation, belief propagation's message, the factor integrated against the
     # other inputs' messages (unless an explicit mean-field marginal was provided in `args.q`)
     if !isnothing(propagation)
@@ -378,6 +389,16 @@ function pullback_message(node, f, outbound, order, target, values, ctx, args, p
     end
     prepared = prepare_expectation(expectation_backend(ctx), FactorizedJoint(map(key -> values[key], others)))
     return NodeFunctionLogPdf(ExpectedPullBack(f, outbound, prepared, Val(k)))
+end
+
+# Towards the only input: the message on out pulled back through `f`
+function single_pullback_message(f, outbound, args)
+    density = NodeFunctionLogPdf(PulledBack(f, outbound))
+    logscale = outbound_logscale(args)
+    isnothing(logscale) && return density
+    # the message on out at f(x): its log scale, and a normaliser in x that is unknown; a
+    # message in weighted-mean form enters as its kernel, which lacks its own normaliser
+    return with_logscale(density, isdefined_logscale(logscale) ? UndefinedLogScale(:unnormalised_product, logscale + kernel_correction(outbound)) : logscale)
 end
 
 # The log scale of the message on out, where the engine tracks log scales
