@@ -39,7 +39,12 @@ cavity, it is the Gaussian of conjugate-computation variational inference.
   of [`natural_gradient_target`](@ref): Gauss–Hermite points for a multivariate Gaussian,
   ExpectationApproximations' `DoubleExponential` for a Gamma, which adds points where `ℓ` is
   sharp, and its `UnconstrainedLegendre`, Gauss–Legendre panels in the unconstrained coordinate of
-  the domain, for a univariate belief of any other family.
+  the domain, for a univariate belief of any other family;
+- `belief_propagation`: which incoming messages on the other edges of a node are integrated out by
+  belief propagation ([`TiltedJointMessage`](@ref)) instead of falling back to the expected
+  log-density. `:default` integrates Gaussian and discrete messages (matching `LaplaceForm` and
+  `MomentForm`); `:all` additionally integrates proper continuous messages of any family that the
+  expectation backend supports, such as `Gamma`, `Beta`, and proper `ExponentialFamilyDistribution`s.
 """
 struct NaturalGradientForm{T <: Real, B}
     alpha::T
@@ -47,24 +52,42 @@ struct NaturalGradientForm{T <: Real, B}
     max_step::T
     tol::T
     backend::B
-    function NaturalGradientForm(alpha::Real, beta::Real, max_step::Real, tol::Real, backend::B = nothing) where {B}
+    belief_propagation::Symbol
+    function NaturalGradientForm(alpha::Real, beta::Real, max_step::Real, tol::Real, backend::B = nothing, belief_propagation::Symbol = :default) where {B}
         alpha > 0 || throw(ArgumentError("`alpha` is positive, got $(alpha)"))
         0 <= beta < 1 || throw(ArgumentError("`beta` is in [0, 1), got $(beta)"))
         max_step > 0 || throw(ArgumentError("`max_step` is positive, got $(max_step)"))
         tol >= 0 || throw(ArgumentError("`tol` is not negative, got $(tol)"))
+        belief_propagation ∈ (:default, :all) ||
+            throw(ArgumentError("`belief_propagation` is `:default` or `:all`, got `:$(belief_propagation)`"))
         alpha, beta, max_step, tol = promote(float(alpha), float(beta), float(max_step), float(tol))
-        return new{typeof(alpha), B}(alpha, beta, max_step, tol, backend)
+        return new{typeof(alpha), B}(alpha, beta, max_step, tol, backend, belief_propagation)
     end
 end
 
-NaturalGradientForm(; alpha::Real = 0.5, beta::Real = 0.2, max_step::Real = Inf, tol::Real = 1.0e-8, backend = nothing) =
-    NaturalGradientForm(alpha, beta, max_step, tol, backend)
+NaturalGradientForm(; alpha::Real = 0.5, beta::Real = 0.2, max_step::Real = Inf, tol::Real = 1.0e-8, backend = nothing, belief_propagation::Symbol = :default) =
+    NaturalGradientForm(alpha, beta, max_step, tol, backend, belief_propagation)
 
 # The free energy at a fixed point is Bethe's with the average energies, not expectation propagation's
 default_energy(::NaturalGradientForm) = :average
 
-Base.show(io::IO, form::NaturalGradientForm) =
-    print(io, "NaturalGradientForm(alpha = ", form.alpha, ", beta = ", form.beta, ", max_step = ", form.max_step, ", tol = ", form.tol, ")")
+function joint_inputs_message(form::NaturalGradientForm, inputs, backend)
+    form.belief_propagation === :all || return joint_inputs_message(inputs)
+    random = filter(input -> !isnothing(input) && !(input isa PointMass), inputs)
+    isempty(random) && return false
+    return all(random) do input
+        (input isa GaussianMessage || input isa GammaDistributionsFamily) && return true
+        (is_closed_form(input) && is_proper_message(input)) || return false
+        d = expectation_density(input)
+        return !isnothing(BayesBase.which_expectation_backend(backend, Any, typeof(d)))
+    end
+end
+
+function Base.show(io::IO, form::NaturalGradientForm)
+    print(io, "NaturalGradientForm(alpha = ", form.alpha, ", beta = ", form.beta, ", max_step = ", form.max_step, ", tol = ", form.tol)
+    form.belief_propagation === :default || print(io, ", belief_propagation = :", form.belief_propagation)
+    print(io, ")")
+end
 
 # The points of a target's expectations over `q`: the backend's, or by default `GaussHermite(16)`
 # for a multivariate Gaussian, `16`ᵈ points, `DoubleExponential()` for a Gamma, and for any other

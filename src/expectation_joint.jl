@@ -67,7 +67,7 @@ is_point(density) = density isa PointMass{<:Real}
 is_cluster_input(incoming) = all(d -> is_number_density(d) || is_point(d), incoming) && !all(is_point, incoming)
 
 # A point mass's log-density is zero at its point, which the joint takes
-incoming_logpdf(incoming, u) = sum(i -> is_point(incoming[i]) ? zero(eltype(u)) : logpdf(incoming[i], u[i]), eachindex(incoming))
+incoming_logpdf(incoming, u) = sum(i -> is_point(incoming[i]) ? zero(eltype(u)) : message_logdensity(incoming[i], u[i]), eachindex(incoming))
 
 # The joint over the members that are not numbers, with the numbers plugged in; each number is a
 # block of its own in a `FactorizedCluster`, as the rules of a node with a known input give it.
