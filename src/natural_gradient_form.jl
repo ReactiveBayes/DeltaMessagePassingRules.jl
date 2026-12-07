@@ -86,7 +86,7 @@ end
 function Base.show(io::IO, form::NaturalGradientForm)
     print(io, "NaturalGradientForm(alpha = ", form.alpha, ", beta = ", form.beta, ", max_step = ", form.max_step, ", tol = ", form.tol)
     form.belief_propagation === :default || print(io, ", belief_propagation = :", form.belief_propagation)
-    print(io, ")")
+    return print(io, ")")
 end
 
 # The points of a target's expectations over `q`: the backend's, or by default `GaussHermite(16)`
