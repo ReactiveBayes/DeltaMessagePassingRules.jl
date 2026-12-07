@@ -78,9 +78,6 @@ const _DetLinearBias = Union{UnivariateNormalDistributionsFamily, PointMass}
 @inline _detlinear_in_stats(d::MultivariateNormalDistributionsFamily) = mean_cov(d)
 @inline _detlinear_in_stats(d::PointMass) = (mean(d), nothing)
 
-@inline _detlinear_bias_stats(d::UnivariateNormalDistributionsFamily) = mean_var(d)
-@inline _detlinear_bias_stats(d::PointMass) = (μ = mean(d); (μ, zero(float(μ))))
-
 @inline function _detlinear_check_dims(μw, μh)
     length(μw) == length(μh) || throw(
         DimensionMismatch("DetLinear expects `w` and `in` of equal length; got $(length(μw)) and $(length(μh))"),
@@ -98,7 +95,7 @@ end
     ),
     body = (args) -> begin
         μw, Σw = mean_cov(args.q[:w])
-        μb, vb = _detlinear_bias_stats(args.q[:b])
+        μb, vb = mean_var(args.q[:b])
         μh, Σh = _detlinear_in_stats(args.m[:in])
         _detlinear_check_dims(μw, μh)
         m_out = dot(μw, μh) + μb
