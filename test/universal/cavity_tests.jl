@@ -760,4 +760,19 @@ end
     @test same_density(GammaShapeRate(2.0, 3.0), Gamma(2.0, 1 / 3), 1.0e-12)
     @test !same_density(GammaShapeRate(2.0, 3.0), GammaShapeRate(2.1, 3.0), 1.0e-6)
     @test same_density(ef_beta, convert(ExponentialFamilyDistribution, Beta(2.0, 3.0)), 1.0e-12)
+
+    # Improper NormalMeanVariance (e.g. from `+` rule on an improper Gaussian site) is detected
+    # by is_proper_message and routed through the Laplace path without throwing DomainError
+    imp_gauss = NormalMeanVariance(1.0, -5.0)
+    @test !DeltaMessagePassingRules.is_proper_message(imp_gauss)
+    @test isfinite(DeltaMessagePassingRules.message_logdensity(imp_gauss, 0.5))
+    args_imp_g = RuleArgs(m = (out = PointMass(y), μ = imp_gauss))
+    m_imp_g, _ = unwrap_fallback(
+        call_fallback(
+            ExpectationRuleFallback(NaturalGradientForm(belief_propagation = :all)),
+            TestBPNormalPrec, Target(:τ), nothing, ctx, args_imp_g,
+        )
+    )
+    @test m_imp_g isa TiltedJointMessage
+    @test isfinite(logpdf(m_imp_g, 2.0))
 end

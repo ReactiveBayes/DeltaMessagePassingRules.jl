@@ -816,11 +816,15 @@ weighted_mean_precision(ξ::AbstractVector, W::AbstractMatrix) = MvNormalWeighte
 # which neither a site, a pulled-back message's density nor `cavity_energy` depends on.
 const WeightedMeanGaussian = Union{NormalWeightedMeanPrecision, MvNormalWeightedMeanPrecision}
 message_logdensity(message::WeightedMeanGaussian, x) = ((ξ, W) = weightedmean_precision(message); gaussian_logkernel(ξ, W, x))
+message_logdensity(message::GaussianMessage, x) = is_proper_message(message) ? logpdf(message, x) : ((ξ, W) = weightedmean_precision(message); gaussian_logkernel(ξ, W, x))
 message_logdensity(message::GammaShapeRate, x) = is_proper_message(message) ? logpdf(message, x) : (shape(message) - 1) * log(x) - rate(message) * x
 message_logdensity(message, x) = logpdf(message, x)
 
 # Whether a message has a normaliser: a proper Gaussian, GammaShapeRate, or EF distribution
-is_proper_message(message::WeightedMeanGaussian) = ((_, W) = weightedmean_precision(message); W isa Real ? W > 0 : isposdef(Symmetric(Matrix(W))))
+function is_proper_message(message::GaussianMessage)
+    _, W = weightedmean_precision(message)
+    return W isa Real ? isfinite(W) && W > 0 : all(isfinite, W) && isposdef(Symmetric(Matrix(W)))
+end
 is_proper_message(message::GammaShapeRate) = shape(message) > 0 && rate(message) > 0
 is_proper_message(message::ExponentialFamilyDistribution) = isproper(message)
 is_proper_message(message) = true
