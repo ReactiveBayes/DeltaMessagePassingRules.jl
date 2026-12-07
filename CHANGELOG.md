@@ -6,6 +6,15 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 
 ## [Unreleased]
 
+### Added
+
+- `NaturalGradientForm(; belief_propagation = :default | :all)`: opt-in belief-propagation
+  (`TiltedJointMessage`) messages over non-Gaussian continuous messages (such as `Gamma`, `Beta`,
+  and proper `ExponentialFamilyDistribution`s) when `belief_propagation = :all`, including Laplace
+  integration in unconstrained positive coordinates for improper `Gamma` cavities and `same_density`
+  support for `Gamma` and `ExponentialFamilyDistribution` messages. The default `:default` preserves
+  existing behaviour.
+
 ## [1.4.0]
 
 ### Added

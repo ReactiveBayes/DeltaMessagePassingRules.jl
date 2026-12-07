@@ -388,10 +388,15 @@ other models it is a diagnostic, and it need not decrease from one iteration to 
   chains.
 - The iteration is a fixed-point scheme that updates one site at a time with natural gradients.
   It converges on the models above, but there is no proof that it converges in general.
-- If the other inputs of a node are not all Gaussians, or all discrete, apart from point masses,
-  for example when one of them is a Gamma precision, the message towards an input is the
-  expected log-density `E[log f]` and not the belief-propagation message. One natural-gradient
-  step on that message is non-conjugate variational message passing.
+- By default (`belief_propagation = :default`), if the other inputs of a node are not all Gaussians,
+  or all discrete, apart from point masses, for example when one of them is a Gamma precision, the
+  message towards an input is the expected log-density `E[log f]` and not the belief-propagation
+  message. One natural-gradient step on that message is non-conjugate variational message passing.
+  Setting `NaturalGradientForm(belief_propagation = :all)` opts into belief-propagation messages
+  ([`TiltedJointMessage`](@ref)) whenever the other incoming messages are supported by the
+  expectation backend (such as `Gamma`, `Beta`, and proper `ExponentialFamilyDistribution`s) or
+  improper `Gamma` cavities integrated by Laplace in unconstrained positive coordinates; explicit
+  mean-field factorisations (`args.q`) still use `E[log f]`.
 - The pushforward of a deterministic node has its exact density only for a single input through
   a monotone function. Otherwise its log-density is that of its moment-matched Gaussian.
 
