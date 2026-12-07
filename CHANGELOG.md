@@ -6,6 +6,14 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 
 ## [Unreleased]
 
+### Added
+
+- `DetLinear` now accepts a constant `PointMass` bias `b` (such as `b = 0.0` when folding the
+  bias into the weight vector `w`) in its forward (`:out`), backward (`:in`, `:w`), and joint
+  marginal (`(:w, :b, :in)`) rules.
+
+## [1.3.1]
+
 ### Fixed
 
 - Under cavity propagation, the message towards an input of a stochastic node whose other edges
@@ -247,7 +255,11 @@ The first release: the Delta node, a deterministic function of its inputs, under
 [ReactiveMP](https://github.com/ReactiveBayes/ReactiveMP.jl) repository, whose history this
 repository keeps.
 
-[Unreleased]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.3.0...v1.3.1
+[1.3.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.2.1...v1.3.0
+[1.2.1]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/releases/tag/v1.0.0
