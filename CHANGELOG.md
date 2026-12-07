@@ -4,6 +4,14 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `DetLinear` now accepts a constant `PointMass` bias `b` (such as `b = 0.0` when folding the
+  bias into the weight vector `w`) in its forward (`:out`), backward (`:in`, `:w`), and joint
+  marginal (`(:w, :b, :in)`) rules.
+
 ## [1.3.1]
 
 ### Fixed

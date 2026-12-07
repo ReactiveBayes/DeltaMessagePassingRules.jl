@@ -202,3 +202,72 @@ end
     @test mean(q_bp) ≈ mean(prod(ClosedProd(), m_b, bwd_bp)) rtol = 1.0e-10
     @test var(q_bp) ≈ var(prod(ClosedProd(), m_b, bwd_bp)) rtol = 1.0e-10
 end
+
+@testitem "DetLinear: constant PointMass bias (folded-bias layers)" begin
+    using DeltaMessagePassingRules, MessagePassingRulesBase, ExponentialFamily, BayesBase, Distributions, LinearAlgebra
+
+    q_w = MvNormalMeanCovariance([1.0, -2.0], [0.25 0.05; 0.05 0.5])
+    m_in = MvNormalMeanCovariance([2.0, 1.0], [0.2 -0.04; -0.04 0.4])
+    x_obs = [2.0, 1.0]
+    m_out = NormalWeightedMeanPrecision(1.2, 0.4)
+    μw, Σw = mean_cov(q_w)
+    μh, Σh = mean_cov(m_in)
+    ξ, κ = weightedmean_precision(m_out)
+
+    for bval in (0.0, 0.5)
+        q_b = PointMass(bval)
+
+        # Forward (:out): latent and observed inputs, zero bias variance
+        fwd = getresult(@call_message_update_rule(node = DetLinear, target = :out, q = (w = q_w, b = q_b), m = (in = m_in,)))
+        @test fwd isa NormalMeanVariance
+        @test mean(fwd) ≈ dot(μw, μh) + bval
+        @test var(fwd) ≈ dot(μw, Σh, μw) + dot(μh, Σw, μh) + tr(Σw * Σh)
+
+        fwd_pm = getresult(@call_message_update_rule(node = DetLinear, target = :out, q = (w = q_w, b = q_b), m = (in = PointMass(x_obs),)))
+        @test mean(fwd_pm) ≈ dot(μw, x_obs) + bval
+        @test var(fwd_pm) ≈ dot(x_obs, Σw, x_obs)
+
+        # Backward (:in, :w)
+        bwd_in = getresult(@call_message_update_rule(node = DetLinear, target = :in, m = (out = m_out,), q = (w = q_w, b = q_b)))
+        ξ_in, W_in = weightedmean_precision(bwd_in)
+        @test ξ_in ≈ (ξ - κ * bval) .* μw
+        @test W_in ≈ κ .* (μw * μw' + Σw)
+
+        bwd_w = getresult(@call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_b, in = m_in)))
+        ξ_w, W_w = weightedmean_precision(bwd_w)
+        @test ξ_w ≈ (ξ - κ * bval) .* μh
+        @test W_w ≈ κ .* (μh * μh' + Σh)
+
+        bwd_w_pm = getresult(@call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_b, in = PointMass(x_obs))))
+        ξ_wp, W_wp = weightedmean_precision(bwd_w_pm)
+        @test ξ_wp ≈ (ξ - κ * bval) .* x_obs
+        @test W_wp ≈ κ .* (x_obs * x_obs')
+
+        # Marginal (:w, :b, :in): observed input (exact 1-step) and latent input (self-consistent fixed point)
+        q_obs = getresult(@call_marginal_update_rule(node = DetLinear, target = (:w, :b, :in), m = (out = m_out, w = q_w, b = q_b, in = PointMass(x_obs))))
+        @test q_obs isa FactorizedCluster
+        q_wo, q_bo, q_ino = component(q_obs.joint, 1), component(q_obs.joint, 2), component(q_obs.joint, 3)
+        @test q_bo == q_b && q_ino == PointMass(x_obs)
+        @test mean(q_wo) ≈ mean(prod(ClosedProd(), q_w, bwd_w_pm)) rtol = 1.0e-12
+        @test cov(q_wo) ≈ cov(prod(ClosedProd(), q_w, bwd_w_pm)) rtol = 1.0e-12
+
+        q_lat = getresult(@call_marginal_update_rule(node = DetLinear, target = (:w, :b, :in), m = (out = m_out, w = q_w, b = q_b, in = m_in)))
+        q_wl, q_bl, q_inl = component(q_lat.joint, 1), component(q_lat.joint, 2), component(q_lat.joint, 3)
+        @test q_bl == q_b
+        bw_wl = getresult(@call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_bl, in = q_inl)))
+        bw_inl = getresult(@call_message_update_rule(node = DetLinear, target = :in, m = (out = m_out,), q = (w = q_wl, b = q_bl)))
+        @test mean(q_wl) ≈ mean(prod(ClosedProd(), q_w, bw_wl)) rtol = 1.0e-10
+        @test cov(q_wl) ≈ cov(prod(ClosedProd(), q_w, bw_wl)) rtol = 1.0e-10
+        @test mean(q_inl) ≈ mean(prod(ClosedProd(), m_in, bw_inl)) rtol = 1.0e-10
+        @test cov(q_inl) ≈ cov(prod(ClosedProd(), m_in, bw_inl)) rtol = 1.0e-10
+    end
+
+    # Float32 preservation with PointMass bias
+    q_w32 = MvNormalMeanCovariance(Float32[1.0, -0.5], Float32[0.2 0.0; 0.0 0.3])
+    q_b32 = PointMass(0.2f0)
+    q_in32 = MvNormalMeanCovariance(Float32[0.4, 1.2], Float32[0.1 0.0; 0.0 0.2])
+    m_out32 = NormalWeightedMeanPrecision(0.8f0, 0.5f0)
+    @test eltype(getresult(@call_message_update_rule(node = DetLinear, target = :out, q = (w = q_w32, b = q_b32), m = (in = q_in32,)))) === Float32
+    @test eltype(getresult(@call_message_update_rule(node = DetLinear, target = :in, m = (out = m_out32,), q = (w = q_w32, b = q_b32)))) === Float32
+    @test eltype(getresult(@call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out32,), q = (b = q_b32, in = q_in32)))) === Float32
+end
