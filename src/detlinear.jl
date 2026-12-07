@@ -10,7 +10,7 @@ Its interfaces are:
 
 - `out`: scalar output (`UnivariateNormalDistributionsFamily`);
 - `w`: weight vector (`MultivariateNormalDistributionsFamily`);
-- `b`: scalar bias (`UnivariateNormalDistributionsFamily`);
+- `b`: scalar bias (`UnivariateNormalDistributionsFamily` or `PointMass`, e.g. `0.0` when folding the bias into `w`);
 - `in`: input vector (`MultivariateNormalDistributionsFamily` or `PointMass`).
 
 Its rules run under [`DefaultAlgorithm`](@extref MessagePassingRulesBase.DefaultAlgorithm), so a
@@ -73,9 +73,13 @@ DetLinear(w, b, in) = dot(w, in) + b
 )
 
 const _DetLinearInput = Union{MultivariateNormalDistributionsFamily, PointMass}
+const _DetLinearBias = Union{UnivariateNormalDistributionsFamily, PointMass}
 
 @inline _detlinear_in_stats(d::MultivariateNormalDistributionsFamily) = mean_cov(d)
 @inline _detlinear_in_stats(d::PointMass) = (mean(d), nothing)
+
+@inline _detlinear_bias_stats(d::UnivariateNormalDistributionsFamily) = mean_var(d)
+@inline _detlinear_bias_stats(d::PointMass) = (μ = mean(d); (μ, zero(float(μ))))
 
 @inline function _detlinear_check_dims(μw, μh)
     length(μw) == length(μh) || throw(
@@ -89,12 +93,12 @@ end
     node = DetLinear, target = :out, pure = true,
     args = (
         q[:w]::MultivariateNormalDistributionsFamily,
-        q[:b]::UnivariateNormalDistributionsFamily,
+        q[:b]::_DetLinearBias,
         m[:in]::_DetLinearInput,
     ),
     body = (args) -> begin
         μw, Σw = mean_cov(args.q[:w])
-        μb, vb = mean_var(args.q[:b])
+        μb, vb = _detlinear_bias_stats(args.q[:b])
         μh, Σh = _detlinear_in_stats(args.m[:in])
         _detlinear_check_dims(μw, μh)
         m_out = dot(μw, μh) + μb
@@ -114,7 +118,7 @@ end
     args = (
         m[:out]::UnivariateNormalDistributionsFamily,
         q[:w]::MultivariateNormalDistributionsFamily,
-        q[:b]::UnivariateNormalDistributionsFamily,
+        q[:b]::_DetLinearBias,
     ),
     body = (args) -> begin
         ξ, κ = weightedmean_precision(args.m[:out])
@@ -137,7 +141,7 @@ end
     node = DetLinear, target = :w, pure = true,
     args = (
         m[:out]::UnivariateNormalDistributionsFamily,
-        q[:b]::UnivariateNormalDistributionsFamily,
+        q[:b]::_DetLinearBias,
         q[:in]::_DetLinearInput,
     ),
     body = (args) -> begin
@@ -187,17 +191,17 @@ end
     args = (
         m[:out]::UnivariateNormalDistributionsFamily,
         m[:w]::MultivariateNormalDistributionsFamily,
-        m[:b]::UnivariateNormalDistributionsFamily,
+        m[:b]::_DetLinearBias,
         m[:in]::_DetLinearInput,
     ),
     body = (args) -> begin
         ξ_out, κ_out = weightedmean_precision(args.m[:out])
         ξw0, Ww0 = weightedmean_precision(args.m[:w])
-        ξb0, wb0 = weightedmean_precision(args.m[:b])
+        b_fixed = args.m[:b] isa PointMass
+        μb0 = mean(args.m[:b])
         μh0, Σh0 = _detlinear_in_stats(args.m[:in])
-        d = length(ξw0)
         _detlinear_check_dims(ξw0, μh0)
-        T = promote_type(typeof(float(ξ_out)), eltype(ξw0), typeof(float(ξb0)), eltype(μh0))
+        T = promote_type(typeof(float(ξ_out)), eltype(ξw0), typeof(float(μb0)), eltype(μh0))
         κp = max(convert(T, κ_out), zero(T))
         ξt = convert(T, ξ_out)
 
@@ -207,20 +211,28 @@ end
 
         ξw0_t = convert(Vector{T}, ξw0)
         Ww0_t = Matrix{T}(Ww0)
-        ξb0_t = convert(T, ξb0)
-        wb0_t = convert(T, wb0)
+        μb_t = convert(T, μb0)
+        ξb0_t, wb0_t = if b_fixed
+            (zero(T), zero(T))
+        else
+            ξb0, wb0 = weightedmean_precision(args.m[:b])
+            (convert(T, ξb0), convert(T, wb0))
+        end
+        wb_post = wb0_t + κp
 
         # Initialize factor marginals from inbound messages
         μw, Σw = mean_cov(args.m[:w])
         μw_t = Vector{T}(μw)
         Σw_t = Matrix{T}(Σw)
-        μb_t = convert(T, mean(args.m[:b]))
-        wb_post = wb0_t + κp
 
         if isnothing(Σh0)
-            # Observed `in = PointMass(x)`: exact coordinate fixed point for q(w)q(b)
+            # Observed `in = PointMass(x)`: closed form when `b` is also a PointMass, else coordinate fixed point for q(w)q(b)
             x_t = Vector{T}(μh0)
             Ww_post = Matrix{T}(Symmetric(Ww0_t .+ κp .* (x_t * x_t')))
+            if b_fixed
+                q_w = MvNormalWeightedMeanPrecision(ξw0_t .+ (ξt - κp * μb_t) .* x_t, Ww_post)
+                return FactorizedCluster((:w,) => q_w, (:b,) => args.m[:b], (:in,) => args.m[:in])
+            end
             Fw = cholesky(Symmetric(Ww_post))
             for _ in 1:20
                 μw_old = μw_t
@@ -236,7 +248,7 @@ end
             return FactorizedCluster((:w,) => q_w, (:b,) => q_b, (:in,) => args.m[:in])
         end
 
-        # Full latent case: coordinate fixed point for q(w)q(b)q(in)
+        # Full latent `in` case: coordinate fixed point for q(w)q(b)q(in) (with fixed `b` if PointMass)
         ξh0, Wh0 = weightedmean_precision(args.m[:in])
         ξh0_t = convert(Vector{T}, ξh0)
         Wh0_t = Matrix{T}(Wh0)
@@ -261,7 +273,9 @@ end
             Σw_t = inv(Fw)
 
             # Update q(b) given q(w), q(in)
-            μb_t = (ξb0_t + ξt - κp * dot(μw_t, μh_t)) / wb_post
+            if !b_fixed
+                μb_t = (ξb0_t + ξt - κp * dot(μw_t, μh_t)) / wb_post
+            end
 
             # Update q(in) given q(w), q(b)
             ξh_post = ξh0_t .+ (ξt - κp * μb_t) .* μw_t
@@ -277,7 +291,7 @@ end
         end
 
         q_w = MvNormalWeightedMeanPrecision(ξw_post, Ww_post)
-        q_b = NormalWeightedMeanPrecision(ξb0_t + ξt - κp * dot(μw_t, μh_t), wb_post)
+        q_b = b_fixed ? args.m[:b] : NormalWeightedMeanPrecision(ξb0_t + ξt - κp * dot(μw_t, μh_t), wb_post)
         q_in = MvNormalWeightedMeanPrecision(ξh_post, Wh_post)
         return FactorizedCluster((:w,) => q_w, (:b,) => q_b, (:in,) => q_in)
     end,
