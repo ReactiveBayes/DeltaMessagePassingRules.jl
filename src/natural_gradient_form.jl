@@ -36,9 +36,10 @@ cavity, it is the Gaussian of conjugate-computation variational inference.
 - `tol`: a site has `converged` when `‖η⋆ - η‖ ≤ tol (1 + ‖η‖)`;
 - `backend`: the expectation backend for the targets, any backend of ExpectationApproximations
   that prepares a point set for the families of the sites. The default, `nothing`, uses the rules
-  of [`natural_gradient_target`](@ref): Gauss–Hermite points for a multivariate Gaussian, and
-  ExpectationApproximations' `UnconstrainedLegendre`, Gauss–Legendre panels in the unconstrained
-  coordinate of the domain, for a univariate belief of any family.
+  of [`natural_gradient_target`](@ref): Gauss–Hermite points for a multivariate Gaussian,
+  ExpectationApproximations' `DoubleExponential` for a Gamma, which adds points where `ℓ` is
+  sharp, and its `UnconstrainedLegendre`, Gauss–Legendre panels in the unconstrained coordinate of
+  the domain, for a univariate belief of any other family.
 """
 struct NaturalGradientForm{T <: Real, B}
     alpha::T
@@ -66,10 +67,10 @@ Base.show(io::IO, form::NaturalGradientForm) =
     print(io, "NaturalGradientForm(alpha = ", form.alpha, ", beta = ", form.beta, ", max_step = ", form.max_step, ", tol = ", form.tol, ")")
 
 # The points of a target's expectations over `q`: the backend's, or by default `GaussHermite(16)`
-# for a multivariate Gaussian, `16`ᵈ points, and for any univariate family ExpectationApproximations'
-# `UnconstrainedLegendre`, Gauss–Legendre panels in the unconstrained coordinate of its domain,
-# `x` for a Gaussian, `log x` for a Gamma and `logit x` for a Beta, placed around the mode of the
-# density there. On a broad Gaussian belief a message's log-density can bend sharply on a scale
+# for a multivariate Gaussian, `16`ᵈ points, `DoubleExponential()` for a Gamma, and for any other
+# univariate family ExpectationApproximations' `UnconstrainedLegendre`, Gauss–Legendre panels in
+# the unconstrained coordinate of its domain, `x` for a Gaussian and `logit x` for a Beta, placed
+# around the mode of the density there. On a broad Gaussian belief a message's log-density can bend sharply on a scale
 # far below the belief's, as a logistic likelihood's at zero under N(0, 100), where 16
 # Gauss–Hermite points put the target's precision 2% off and 32 points 0.4%; the panels are
 # accurate to about 1e-12 there, with about 200 points. The
@@ -78,17 +79,22 @@ Base.show(io::IO, form::NaturalGradientForm) =
 # shape: at a Gamma's shape 0.7, 256 points are 2% off in `E[log x]`. In the unconstrained
 # coordinate the density is smooth and the rule is accurate to about 1e-12 for shapes and Beta
 # parameters from 0.05, including a Beta's second parameter below 1, whose upper quantiles round
-# to 1.
+# to 1. For a Gamma, the double-exponential rule in `log x` reaches that with 48 points, and its
+# direct expectation adds the midpoints, up to 189 points, where `ℓ` is sharp: on steep sigmoids
+# its targets are about 1e-8 off where the panels' are 2e-5 (ExpectationApproximations 1.2).
 const TARGET_GAUSS_HERMITE = EA.GaussHermite(16)
 const TARGET_UNCONSTRAINED = EA.UnconstrainedLegendre()
+const TARGET_GAMMA = EA.DoubleExponential()
 
 prepare_target(backend, q) = prepare_expectation(backend, q)
 prepare_target(::Nothing, q) = prepare_expectation(DEFAULT_EXPECTATION_BACKEND, q)
 prepare_target(::Nothing, q::GaussianMessage) = prepare_expectation(TARGET_GAUSS_HERMITE, q)
 prepare_target(::Nothing, q::UnivariateNormalDistributionsFamily) =
     prepare_expectation(TARGET_UNCONSTRAINED, Normal(mean(q), std(q)))
+prepare_target(::Nothing, q::GammaDistributionsFamily) =
+    prepare_expectation(TARGET_GAMMA, Gamma(shape(q), scale(q)))
 prepare_target(::Nothing, q::ContinuousUnivariateDistribution) =
-    prepare_expectation(TARGET_UNCONSTRAINED, q isa GammaDistributionsFamily ? Gamma(shape(q), scale(q)) : q)
+    prepare_expectation(TARGET_UNCONSTRAINED, q)
 
 """
     natural_gradient_target(message, q, backend) -> AbstractVector
@@ -179,8 +185,10 @@ function closed_form_target_of(message, q)
     return closed_form_target(ℓ isa Distribution ? Base.Fix1(logpdf, ℓ) : ℓ, q)
 end
 
-# `x ↦ ℓ(x)`, once per message: a pushforward prepares its density, and a node's log-density is its own
+# `x ↦ ℓ(x)`, once per message: a pushforward or tilted joint prepares its density, and a node's
+# log-density is its own
 log_density_function(message::NodeFunctionLogPdf) = message.logpdf
+log_density_function(message::TiltedJointMessage) = prepare_tilted_logpdf(message)
 log_density_function(message) = Base.Fix1(message_logdensity, message)
 
 # A constant less, so that the products with `ℓ` do not cancel: `ℓ` at the mean, where it is finite
@@ -250,14 +258,45 @@ function scalar_gaussian_target(ℓ::L, m, v, q, backend) where {L}
     return SVector((e[3] - e[5] * e[2]) / v + Λ * m, -Λ / 2)
 end
 
-# `E_q[f]` over the target's points; Gauss–Hermite's from its standard nodes, with no array of points
+# `E_q[f]` over the target's points; Gauss–Hermite's from its standard nodes, and the default
+# univariate Gaussian's directly through UnconstrainedLegendre, with no array of points. A Gamma's
+# goes through the backend's direct expectation, with no array of points either, which is where
+# `DoubleExponential` adds points for a sharp `f`: a prepared point set has only its first ones.
 target_expectation(f::F, backend, q) where {F} = expectation(prepare_target(backend, q), f)
+target_expectation(f::F, ::Nothing, q::UnivariateNormalDistributionsFamily) where {F} =
+    expectation(TARGET_UNCONSTRAINED, f, Normal(mean(q), std(q)))
+target_expectation(f::F, ::Nothing, q::GammaDistributionsFamily) where {F} =
+    expectation(TARGET_GAMMA, f, Gamma(shape(q), scale(q)))
+target_expectation(f::F, backend, q::GammaDistributionsFamily) where {F} =
+    expectation(backend, f, Gamma(shape(q), scale(q)))
 function target_expectation(f::F, rule::EA.GaussHermite, q::UnivariateNormalDistributionsFamily) where {F}
     m, s = mean(q), std(q)
     return sum(i -> rule.weights[i] * f(m + s * rule.nodes[i]), eachindex(rule.nodes, rule.weights))
 end
 
-# The definition: `G⁻¹ Cov_q[T, ℓ]`, through ExponentialFamily
+# The definition: `G⁻¹ Cov_q[T, ℓ]`, in one pass without heap arrays for a Gamma (whose sufficient
+# statistics are `(log x, x)` and whose Fisher information is an `SMatrix{2, 2}`), and through
+# ExponentialFamily for any other family
+function family_target(ℓ::L, q::GammaDistributionsFamily, backend) where {L}
+    a, b = float(shape(q)), float(rate(q))
+    m = a / b
+    lm = log(m)
+    ℓ0 = reference_value(ℓ, m)
+    sums = target_expectation(backend, q) do x
+        l = ℓ(x) - ℓ0
+        dlx = log(x) - lm
+        dx = x - m
+        isfinite(l) || return zero(SVector{6, typeof(dlx * l)})
+        return SVector(one(dlx * l), l, dlx * l, dx * l, dlx, dx)
+    end
+    mass = sums[1]
+    1 - mass <= 1.0e-6 || return SVector(oftype(mass, NaN), oftype(mass, NaN))
+    e = sums ./ mass
+    c = SVector(e[3] - e[5] * e[2], e[4] - e[6] * e[2])
+    G = fisherinformation(ExponentialFamilyDistribution(Gamma, SVector(a - 1, -b)))
+    return G \ c
+end
+
 function family_target(ℓ, q, backend)
     ef = convert(ExponentialFamilyDistribution, q)
     statistics = x -> flat_statistics(sufficientstatistics(ef, x))
@@ -459,6 +498,7 @@ parameters_like(ηc, x) = collect(float.(x))
 # keeps only as a `DataType`: the step is compiled for the tag, behind one dispatch, or, at a
 # univariate Gaussian cavity, the most common, with the tag known
 cavity_step(form, message, ::UnivariateNormalDistributionsFamily, (_, ηc, _), previous) = natural_gradient_step(form, message, NormalMeanVariance, ηc, nothing, previous)
+cavity_step(form, message, ::GammaDistributionsFamily, (_, ηc, _), previous) = natural_gradient_step(form, message, Gamma, ηc, nothing, previous)
 cavity_step(form, message, cavity, family, previous) = natural_gradient_step(form, message, family, previous)
 
 natural_gradient_step(form::NaturalGradientForm, message, (tag, ηc, conditioner), previous) = natural_gradient_step(form, message, tag, ηc, conditioner, previous)

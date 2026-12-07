@@ -428,33 +428,179 @@ end
 
 is_closed_form(::TiltedJointMessage) = false
 
-# The node's log-factor at the values of every edge, in its order
-joint_logfactor(message::TiltedJointMessage{F, Nothing}, values) where {F} = message.f(; map(Pair, message.names, values)...)
-joint_logfactor(message::TiltedJointMessage, values) = message_logdensity(message.outbound, message.f(values...))
+# Compile-time slot descriptors for `TiltedJointMessage`: each interface's source is encoded in the
+# type parameter `S` of `TiltedFactor`, so calling `f` unrolls to direct keyword or positional
+# arguments with no dynamic dispatch or allocations.
+struct TargetSlot end
+struct SingleOther end
+struct OtherSlot{J} end
+struct FixedSlot{M} end
 
-# The other edges that are free, not point masses, and the values of every edge from theirs and `x`
+struct TiltedFactor{S, F, O, Fix}
+    f::F
+    outbound::O
+    fixed::Fix
+end
+
+@inline fill_tilted_slot(::TargetSlot, v, x, fixed) = x
+@inline fill_tilted_slot(::SingleOther, v, x, fixed) = v
+@inline fill_tilted_slot(::OtherSlot{J}, v, x, fixed) where {J} = v[J]
+@inline fill_tilted_slot(::FixedSlot{M}, v, x, fixed) where {M} = fixed[M]
+
+@inline (tf::TiltedFactor{S, F, Nothing})(x, v) where {S, F} =
+    tf.f(; map(slot -> fill_tilted_slot(slot, v, x, tf.fixed), S)...)
+@inline (tf::TiltedFactor{S})(x, v) where {S} =
+    message_logdensity(tf.outbound, tf.f(map(slot -> fill_tilted_slot(slot, v, x, tf.fixed), S)...))
+
+# The other edges that are free, not point masses
 function joint_layout(message::TiltedJointMessage)
     inputs, k = message.inputs, message.index
     return Tuple(i for i in eachindex(inputs) if i != k && !(inputs[i] isa PointMass))
 end
-joint_values(message::TiltedJointMessage, x, others, free) =
-    map(i -> i == message.index ? x : (i in free ? others[findfirst(isequal(i), free)] : mean(message.inputs[i])), Tuple(eachindex(message.inputs)))
 
-BayesBase.insupport(::TiltedJointMessage, x) = true
+function make_tilted_factor(message::TiltedJointMessage, free; single_other::Bool = false)
+    inputs, k = message.inputs, message.index
+    fixed_vals = Any[]
+    slot_list = Any[]
+    free_pos = 0
+    for i in eachindex(inputs)
+        if i == k
+            push!(slot_list, TargetSlot())
+        elseif inputs[i] isa PointMass
+            push!(fixed_vals, mean(inputs[i]))
+            push!(slot_list, FixedSlot{length(fixed_vals)}())
+        else
+            free_pos += 1
+            push!(slot_list, single_other ? SingleOther() : OtherSlot{free_pos}())
+        end
+    end
+    slot_tuple = Tuple(slot_list)
+    slots = isnothing(message.outbound) ? NamedTuple{Tuple(message.names)}(slot_tuple) : slot_tuple
+    fixed = Tuple(fixed_vals)
+    return TiltedFactor{slots, typeof(message.f), typeof(message.outbound), typeof(fixed)}(message.f, message.outbound, fixed)
+end
 
-function BayesBase.logpdf(message::TiltedJointMessage, x)
+# Online `logsumexp` step that keeps `m::Float64` as a plain primal shift while preserving exact
+# `ForwardDiff.Dual` partials in `s` (even on the maximum element).
+@inline function tilted_logz_update(m::Float64, s, w, v)
+    w <= 0 && return (m, s)
+    vp = Float64(plain_value(v))
+    isnan(vp) && return (NaN, oftype(s, NaN))
+    vp == -Inf && return (m, s)
+    if isinf(vp)
+        return (Inf, oftype(s, Inf))
+    elseif vp > m
+        scale = isfinite(m) ? exp(m - vp) : 0.0
+        term = v isa ForwardDiff.Dual ? w * exp(v - vp) : oftype(s, w)
+        return (vp, s * scale + term)
+    else
+        return (m, s + w * exp(v - m))
+    end
+end
+
+# A log-normaliser that is not finite, `m`: `NaN`, or `-Inf` where every point gives `-Inf`, or `Inf`
+# where one gives `Inf`. It has no derivative, so the partials of a dual number are `NaN`, which a
+# Newton step then sees, where `oftype` would make them zero.
+nonfinite_logz(s, m::Float64) = oftype(s, m)
+function nonfinite_logz(s::ForwardDiff.Dual{T, V, N}, m::Float64) where {T, V, N}
+    partials = ForwardDiff.Partials{N, V}(ntuple(_ -> nonfinite_logz(zero(V), NaN), Val(N)))
+    return ForwardDiff.Dual{T}(nonfinite_logz(ForwardDiff.value(s), m), partials)
+end
+
+struct PreparedTiltedLogPdf{TF, P}
+    factor::TF
+    prepared::P
+end
+
+# The points of a deterministic backend are prepared once, for every `x`. A stochastic one draws
+# afresh at each `x`, as an expectation of its own there would: shared draws would make its error
+# one fixed function of `x`, which the outer expectation of a target does not average out.
+struct FreshTiltedLogPdf{TF, B, Q}
+    factor::TF
+    backend::B
+    q::Q
+end
+(lp::FreshTiltedLogPdf)(x) = PreparedTiltedLogPdf(lp.factor, prepare_expectation(lp.backend, lp.q))(x)
+
+prepared_tilted_logpdf(tf, backend, q) =
+    BayesBase.is_expectation_stochastic(backend) ? FreshTiltedLogPdf(tf, backend, q) : PreparedTiltedLogPdf(tf, prepare_expectation(backend, q))
+
+function (lp::PreparedTiltedLogPdf{TF, <:BayesBase.ExpectationPointSet})(x) where {TF}
+    points, weights = lp.prepared.points, lp.prepared.weights
+    isempty(points) && return oftype(float(real(one(eltype(x)))), -Inf)
+    first_idx = firstindex(points)
+    w1 = @inbounds weights[first_idx]
+    v1 = lp.factor(x, @inbounds points[first_idx])
+    m, s = tilted_logz_update(-Inf, zero(float(v1 * w1)), w1, v1)
+    @inbounds for k in (first_idx + 1):lastindex(points)
+        w = weights[k]
+        w > 0 || continue
+        m, s = tilted_logz_update(m, s, w, lp.factor(x, points[k]))
+    end
+    isfinite(m) || return nonfinite_logz(s, m)
+    return m + log(s)
+end
+
+function (lp::PreparedTiltedLogPdf{TF, <:BayesBase.ExpectationProductPointSet})(x) where {TF}
+    sets = lp.prepared.sets
+    indices = CartesianIndices(map(set -> Base.OneTo(length(set)), sets))
+    isempty(indices) && return oftype(float(real(one(eltype(x)))), -Inf)
+    first_idx = first(indices)
+    t1 = Tuple(first_idx)
+    w1 = prod(map((set, i) -> @inbounds(set.weights[i]), sets, t1))
+    v1 = lp.factor(x, map((set, i) -> @inbounds(set.points[i]), sets, t1))
+    m, s = tilted_logz_update(-Inf, zero(float(v1 * w1)), w1, v1)
+    first_done = false
+    @inbounds for index in indices
+        if !first_done
+            first_done = true
+            continue
+        end
+        t = Tuple(index)
+        w = prod(map((set, i) -> set.weights[i], sets, t))
+        w > 0 || continue
+        v = lp.factor(x, map((set, i) -> set.points[i], sets, t))
+        m, s = tilted_logz_update(m, s, w, v)
+    end
+    isfinite(m) || return nonfinite_logz(s, m)
+    return m + log(s)
+end
+
+function (lp::PreparedTiltedLogPdf)(x)
+    return first(EA.tilted_mean_cov(lp.prepared, v -> lp.factor(x, v)))
+end
+
+function prepare_tilted_logpdf(message::TiltedJointMessage)
     free = joint_layout(message)
     densities = map(i -> message.inputs[i], free)
-    logf = others -> joint_logfactor(message, joint_values(message, x, others, free))
     if all(density -> is_closed_form(density) && is_proper_message(density), densities)
-        return first(EA.tilted_mean_cov(message.backend, logf, FactorizedJoint(densities)))
+        if length(densities) == 1
+            d = densities[1]
+            chosen = BayesBase.which_expectation_backend(message.backend, Any, typeof(d))
+            isnothing(chosen) && throw(BayesBase.UnsupportedExpectationError(message.backend, message.f, d))
+            tf = make_tilted_factor(message, free; single_other = true)
+            return prepared_tilted_logpdf(tf, chosen, d)
+        end
+        joint = FactorizedJoint(densities)
+        chosen = BayesBase.which_expectation_backend(message.backend, Any, typeof(joint))
+        isnothing(chosen) && throw(BayesBase.UnsupportedExpectationError(message.backend, message.f, joint))
+        tf = make_tilted_factor(message, free; single_other = false)
+        return prepared_tilted_logpdf(tf, chosen, joint)
     end
     # an improper or a raw message among them, which no backend has points for: the integral of
     # the tilted density by Laplace's method
+    tf = make_tilted_factor(message, free; single_other = false)
     layout = map(value_dimension, densities)
-    logp = v -> (others = map(j -> unpack(v, layout, j), eachindex(free)); logf(others) + sum(j -> message_logdensity(densities[j], others[j]), eachindex(free)))
-    return EA.laplace(logp, pack(map(input_start, densities))).logZ
+    start = pack(map(input_start, densities))
+    return function (x)
+        logp = v -> (others = map(j -> unpack(v, layout, j), eachindex(free)); tf(x, others) + sum(j -> message_logdensity(densities[j], others[j]), eachindex(free)))
+        return EA.laplace(logp, start).logZ
+    end
 end
+
+BayesBase.insupport(::TiltedJointMessage, x) = true
+
+BayesBase.logpdf(message::TiltedJointMessage, x) = prepare_tilted_logpdf(message)(x)
 
 function site(form, message::TiltedJointMessage, cavity, previous = nothing)
     # the target's own dimension comes from its cavity: none yet, and the message passes
@@ -465,13 +611,23 @@ function site(form, message::TiltedJointMessage, cavity, previous = nothing)
     densities = map(i -> message.inputs[i], free)
     # purely discrete other inputs are marginalised by exact summation in `logpdf(message, x)`,
     # leaving a univariate/vector log-density over the target alone
-    all(d -> d isa DiscreteDistribution, densities) && return _project_cavity_site(form, message, cavity, previous)
+    if all(d -> d isa DiscreteDistribution, densities)
+        ξ, W = weightedmean_precision(cavity)
+        logm = prepare_tilted_logpdf(message)
+        logp = x -> logm(x) + gaussian_logkernel(ξ, W, x)
+        x0 = @something previous kernel_start(ξ, W)
+        result = cavity_projection(form, logp, x0)
+        usable_projection(result, logp) || return failed_site(message, result, previous)
+        ξq, Wq = natural_parameters(result.distribution)
+        return (; site = weighted_mean_precision(ξq - ξ, Wq - W), outcome = (; result.method, result.converged, result.iterations, result.logZ, result.mode))
+    end
     ξ, W = weightedmean_precision(cavity)
+    tf = make_tilted_factor(message, free; single_other = false)
     # the target first, then the other free inputs, as one vector
     layout = (value_dimension(cavity), map(value_dimension, densities)...)
     logp = function (v)
         x, others = unpack(v, layout, 1), map(j -> unpack(v, layout, j + 1), eachindex(free))
-        return joint_logfactor(message, joint_values(message, x, others, free)) + gaussian_logkernel(ξ, W, x) +
+        return tf(x, others) + gaussian_logkernel(ξ, W, x) +
             sum(j -> message_logdensity(densities[j], others[j]), eachindex(free); init = zero(eltype(v)))
     end
     start = pack((kernel_start(ξ, W), map(input_start, densities)...))

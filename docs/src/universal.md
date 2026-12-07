@@ -345,10 +345,12 @@ passes as it is and takes its first step once a cavity has formed. The family of
 family when the prior's message arrives first.
 
 In a multivariate Gaussian family, the expectations of the target are computed with 16
-Gauss–Hermite points per dimension. For a univariate belief of any family they use
-ExpectationApproximations' `UnconstrainedLegendre`, Gauss–Legendre panels in the unconstrained
-coordinate of the domain, `x` for a Gaussian, `log x` for a Gamma and `logit x` for a Beta, placed
-around the mode of the density there. On a broad Gaussian belief the panels resolve a
+Gauss–Hermite points per dimension. For a Gamma belief they use ExpectationApproximations'
+`DoubleExponential`, 48 points in `log x` to which it adds the midpoints, twice at most, where
+the log-density is sharp, as a steep sigmoid's is. For a univariate belief of any other family
+they use its `UnconstrainedLegendre`, Gauss–Legendre panels in the unconstrained coordinate of the
+domain, `x` for a Gaussian and `logit x` for a Beta, placed around the mode of the density
+there. On a broad Gaussian belief the panels resolve a
 log-density that bends on a smaller scale, as a logistic likelihood's does at zero, where 16
 Gauss–Hermite points put the target's precision 2% off at a variance of 100. The sufficient statistics of a
 Gamma include `log x`, and Gauss–Laguerre points, which are exact for polynomials, converge slowly
