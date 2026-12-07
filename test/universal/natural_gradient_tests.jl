@@ -501,3 +501,27 @@ end
     @test step2.outcome.η isa SVector{2}
     @test step2.outcome.iterations == 2
 end
+
+@testitem "NaturalGradientForm: Gamma targets against exact and reference targets, with any backend" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, LogExpFunctions
+    import DeltaMessagePassingRules: natural_gradient_target, NodeFunctionLogPdf
+    import ExpectationApproximations as EA
+
+    # `ℓ = k log x - x` is linear in the sufficient statistics `(log x, x)`, so that its target is
+    # `(k, -1)` at any Gamma belief
+    poisson = NodeFunctionLogPdf(x -> 7 * log(x) - x)
+    for q in (GammaShapeRate(0.3, 2.0), GammaShapeRate(2.0, 1.0), GammaShapeRate(25.0, 250_000.0), Gamma(100.0, 0.01)),
+            backend in (nothing, EA.DoubleExponential(), EA.UnconstrainedLegendre(), EA.EADefault())
+        @test natural_gradient_target(poisson, q, backend) ≈ [7.0, -1.0] rtol = 1.0e-7
+    end
+
+    # A steep sigmoid, which 48 points do not resolve: the default rule adds points, and so does an
+    # explicit `DoubleExponential`, whose direct expectation is used rather than a prepared set
+    q = GammaShapeRate(5.0, 1.0)
+    sharp = NodeFunctionLogPdf(x -> log(logistic(30 * (x - 5.8) / sqrt(5.0))))
+    reference = natural_gradient_target(sharp, q, EA.DoubleExponential(4001; refinements = 0))
+    default = natural_gradient_target(sharp, q, nothing)
+    @test natural_gradient_target(sharp, q, EA.DoubleExponential()) == default
+    @test default ≈ reference rtol = 1.0e-5
+    @test !isapprox(natural_gradient_target(sharp, q, EA.DoubleExponential(48; refinements = 0)), reference; rtol = 1.0e-5)
+end

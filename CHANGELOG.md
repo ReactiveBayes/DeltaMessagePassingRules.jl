@@ -6,11 +6,33 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 
 ## [Unreleased]
 
+## [1.4.0]
+
 ### Added
 
 - `DetLinear` now accepts a constant `PointMass` bias `b` (such as `b = 0.0` when folding the
   bias into the weight vector `w`) in its forward (`:out`), backward (`:in`, `:w`), and joint
   marginal (`(:w, :b, :in)`) rules.
+
+### Changed
+
+- The log-density of a `TiltedJointMessage`, `log ∫ f ∏ cⱼ` over the other free inputs, prepares
+  the points of its backend once, not at every `x`, and sums them with an online `logsumexp` over
+  a factor whose arguments are typed by slot. It is 14 to 100 times faster and allocates little or
+  nothing, and natural-gradient sites over it are up to 250 times faster; its values and
+  derivatives are those of 1.3 to rounding. A stochastic backend, such as `MonteCarlo`, still
+  draws afresh at each `x`, so that its error averages out over the points of a target (#11, #13).
+- The natural-gradient target at a Gamma belief is computed in one pass in static vectors, without
+  allocating, and by default with ExpectationApproximations' `DoubleExponential`, which adds points
+  where the log-density is sharp, instead of `UnconstrainedLegendre`. Targets, and so posteriors,
+  at Gamma beliefs move: smooth log-densities by about `1e-12` and steep ones by up to the error of
+  `UnconstrainedLegendre` (a median of `2e-5` for steep sigmoids, where `DoubleExponential` is about
+  `1e-8` off). A Gamma target with an explicit `backend` uses its direct expectation too, so that
+  `DoubleExponential` and `EADefault` add points there. ExpectationApproximations 1.2 is required
+  (#11, #13).
+- The log-normaliser of a `TiltedJointMessage` is `-Inf` where the factor is `-Inf` at every point,
+  and `Inf` where it is `Inf` at one point, where it was `NaN`. A log-normaliser that is not finite
+  has `NaN` derivatives (#11).
 
 ## [1.3.1]
 
@@ -255,7 +277,8 @@ The first release: the Delta node, a deterministic function of its inputs, under
 [ReactiveMP](https://github.com/ReactiveBayes/ReactiveMP.jl) repository, whose history this
 repository keeps.
 
-[Unreleased]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.2.0...v1.2.1

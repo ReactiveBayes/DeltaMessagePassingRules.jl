@@ -36,9 +36,10 @@ cavity, it is the Gaussian of conjugate-computation variational inference.
 - `tol`: a site has `converged` when `‖η⋆ - η‖ ≤ tol (1 + ‖η‖)`;
 - `backend`: the expectation backend for the targets, any backend of ExpectationApproximations
   that prepares a point set for the families of the sites. The default, `nothing`, uses the rules
-  of [`natural_gradient_target`](@ref): Gauss–Hermite points for a multivariate Gaussian, and
-  ExpectationApproximations' `UnconstrainedLegendre`, Gauss–Legendre panels in the unconstrained
-  coordinate of the domain, for a univariate belief of any family.
+  of [`natural_gradient_target`](@ref): Gauss–Hermite points for a multivariate Gaussian,
+  ExpectationApproximations' `DoubleExponential` for a Gamma, which adds points where `ℓ` is
+  sharp, and its `UnconstrainedLegendre`, Gauss–Legendre panels in the unconstrained coordinate of
+  the domain, for a univariate belief of any other family.
 """
 struct NaturalGradientForm{T <: Real, B}
     alpha::T
@@ -66,10 +67,10 @@ Base.show(io::IO, form::NaturalGradientForm) =
     print(io, "NaturalGradientForm(alpha = ", form.alpha, ", beta = ", form.beta, ", max_step = ", form.max_step, ", tol = ", form.tol, ")")
 
 # The points of a target's expectations over `q`: the backend's, or by default `GaussHermite(16)`
-# for a multivariate Gaussian, `16`ᵈ points, and for any univariate family ExpectationApproximations'
-# `UnconstrainedLegendre`, Gauss–Legendre panels in the unconstrained coordinate of its domain,
-# `x` for a Gaussian, `log x` for a Gamma and `logit x` for a Beta, placed around the mode of the
-# density there. On a broad Gaussian belief a message's log-density can bend sharply on a scale
+# for a multivariate Gaussian, `16`ᵈ points, `DoubleExponential()` for a Gamma, and for any other
+# univariate family ExpectationApproximations' `UnconstrainedLegendre`, Gauss–Legendre panels in
+# the unconstrained coordinate of its domain, `x` for a Gaussian and `logit x` for a Beta, placed
+# around the mode of the density there. On a broad Gaussian belief a message's log-density can bend sharply on a scale
 # far below the belief's, as a logistic likelihood's at zero under N(0, 100), where 16
 # Gauss–Hermite points put the target's precision 2% off and 32 points 0.4%; the panels are
 # accurate to about 1e-12 there, with about 200 points. The
@@ -78,10 +79,12 @@ Base.show(io::IO, form::NaturalGradientForm) =
 # shape: at a Gamma's shape 0.7, 256 points are 2% off in `E[log x]`. In the unconstrained
 # coordinate the density is smooth and the rule is accurate to about 1e-12 for shapes and Beta
 # parameters from 0.05, including a Beta's second parameter below 1, whose upper quantiles round
-# to 1.
+# to 1. For a Gamma, the double-exponential rule in `log x` reaches that with 48 points, and its
+# direct expectation adds the midpoints, up to 189 points, where `ℓ` is sharp: on steep sigmoids
+# its targets are about 1e-8 off where the panels' are 2e-5 (ExpectationApproximations 1.2).
 const TARGET_GAUSS_HERMITE = EA.GaussHermite(16)
 const TARGET_UNCONSTRAINED = EA.UnconstrainedLegendre()
-const TARGET_GAMMA = isdefined(EA, :DoubleExponential) ? EA.DoubleExponential() : TARGET_UNCONSTRAINED
+const TARGET_GAMMA = EA.DoubleExponential()
 
 prepare_target(backend, q) = prepare_expectation(backend, q)
 prepare_target(::Nothing, q) = prepare_expectation(DEFAULT_EXPECTATION_BACKEND, q)
@@ -256,14 +259,16 @@ function scalar_gaussian_target(ℓ::L, m, v, q, backend) where {L}
 end
 
 # `E_q[f]` over the target's points; Gauss–Hermite's from its standard nodes, and the default
-# univariate Gaussian's directly through UnconstrainedLegendre, with no array of points
+# univariate Gaussian's directly through UnconstrainedLegendre, with no array of points. A Gamma's
+# goes through the backend's direct expectation, with no array of points either, which is where
+# `DoubleExponential` adds points for a sharp `f`: a prepared point set has only its first ones.
 target_expectation(f::F, backend, q) where {F} = expectation(prepare_target(backend, q), f)
 target_expectation(f::F, ::Nothing, q::UnivariateNormalDistributionsFamily) where {F} =
     expectation(TARGET_UNCONSTRAINED, f, Normal(mean(q), std(q)))
 target_expectation(f::F, ::Nothing, q::GammaDistributionsFamily) where {F} =
     expectation(TARGET_GAMMA, f, Gamma(shape(q), scale(q)))
-target_expectation(f::F, rule::EA.UnconstrainedLegendre, q::GammaDistributionsFamily) where {F} =
-    expectation(rule, f, Gamma(shape(q), scale(q)))
+target_expectation(f::F, backend, q::GammaDistributionsFamily) where {F} =
+    expectation(backend, f, Gamma(shape(q), scale(q)))
 function target_expectation(f::F, rule::EA.GaussHermite, q::UnivariateNormalDistributionsFamily) where {F}
     m, s = mean(q), std(q)
     return sum(i -> rule.weights[i] * f(m + s * rule.nodes[i]), eachindex(rule.nodes, rule.weights))

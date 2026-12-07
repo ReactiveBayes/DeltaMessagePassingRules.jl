@@ -498,10 +498,32 @@ end
     end
 end
 
+# A log-normaliser that is not finite, `m`: `NaN`, or `-Inf` where every point gives `-Inf`, or `Inf`
+# where one gives `Inf`. It has no derivative, so the partials of a dual number are `NaN`, which a
+# Newton step then sees, where `oftype` would make them zero.
+nonfinite_logz(s, m::Float64) = oftype(s, m)
+function nonfinite_logz(s::ForwardDiff.Dual{T, V, N}, m::Float64) where {T, V, N}
+    partials = ForwardDiff.Partials{N, V}(ntuple(_ -> nonfinite_logz(zero(V), NaN), Val(N)))
+    return ForwardDiff.Dual{T}(nonfinite_logz(ForwardDiff.value(s), m), partials)
+end
+
 struct PreparedTiltedLogPdf{TF, P}
     factor::TF
     prepared::P
 end
+
+# The points of a deterministic backend are prepared once, for every `x`. A stochastic one draws
+# afresh at each `x`, as an expectation of its own there would: shared draws would make its error
+# one fixed function of `x`, which the outer expectation of a target does not average out.
+struct FreshTiltedLogPdf{TF, B, Q}
+    factor::TF
+    backend::B
+    q::Q
+end
+(lp::FreshTiltedLogPdf)(x) = PreparedTiltedLogPdf(lp.factor, prepare_expectation(lp.backend, lp.q))(x)
+
+prepared_tilted_logpdf(tf, backend, q) =
+    BayesBase.is_expectation_stochastic(backend) ? FreshTiltedLogPdf(tf, backend, q) : PreparedTiltedLogPdf(tf, prepare_expectation(backend, q))
 
 function (lp::PreparedTiltedLogPdf{TF, <:BayesBase.ExpectationPointSet})(x) where {TF}
     points, weights = lp.prepared.points, lp.prepared.weights
@@ -515,8 +537,7 @@ function (lp::PreparedTiltedLogPdf{TF, <:BayesBase.ExpectationPointSet})(x) wher
         w > 0 || continue
         m, s = tilted_logz_update(m, s, w, lp.factor(x, points[k]))
     end
-    isnan(m) && return oftype(s, NaN)
-    isinf(m) && return oftype(s, m)
+    isfinite(m) || return nonfinite_logz(s, m)
     return m + log(s)
 end
 
@@ -541,8 +562,7 @@ function (lp::PreparedTiltedLogPdf{TF, <:BayesBase.ExpectationProductPointSet})(
         v = lp.factor(x, map((set, i) -> set.points[i], sets, t))
         m, s = tilted_logz_update(m, s, w, v)
     end
-    isnan(m) && return oftype(s, NaN)
-    isinf(m) && return oftype(s, m)
+    isfinite(m) || return nonfinite_logz(s, m)
     return m + log(s)
 end
 
@@ -558,16 +578,14 @@ function prepare_tilted_logpdf(message::TiltedJointMessage)
             d = densities[1]
             chosen = BayesBase.which_expectation_backend(message.backend, Any, typeof(d))
             isnothing(chosen) && throw(BayesBase.UnsupportedExpectationError(message.backend, message.f, d))
-            prepared = prepare_expectation(chosen, d)
             tf = make_tilted_factor(message, free; single_other = true)
-            return PreparedTiltedLogPdf(tf, prepared)
+            return prepared_tilted_logpdf(tf, chosen, d)
         end
         joint = FactorizedJoint(densities)
         chosen = BayesBase.which_expectation_backend(message.backend, Any, typeof(joint))
         isnothing(chosen) && throw(BayesBase.UnsupportedExpectationError(message.backend, message.f, joint))
-        prepared = prepare_expectation(chosen, joint)
         tf = make_tilted_factor(message, free; single_other = false)
-        return PreparedTiltedLogPdf(tf, prepared)
+        return prepared_tilted_logpdf(tf, chosen, joint)
     end
     # an improper or a raw message among them, which no backend has points for: the integral of
     # the tilted density by Laplace's method

@@ -660,3 +660,36 @@ end
     eval_alloc(lp_det, 0.3)
     @test eval_alloc(lp_det, 0.3) == 0
 end
+
+@testitem "TiltedJointMessage: a stochastic backend draws afresh at each point, and a log-normaliser that is not finite has no derivative" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, ForwardDiff, StableRNGs
+    import DeltaMessagePassingRules: TiltedJointMessage, log_density_function, natural_gradient_target
+    import ExpectationApproximations as EA
+
+    f(; out, a, b) = logpdf(Normal(a * b, 1.0), out)
+    message(f, backend) = TiltedJointMessage(f, nothing, (PointMass(1.5), nothing, NormalMeanVariance(0.4, 2.0)), (:out, :a, :b), 2, backend)
+    lp_mc = log_density_function(message(f, EA.MonteCarlo(200, StableRNG(1))))
+    @test lp_mc(0.3) != lp_mc(0.3)
+    lp_gh = log_density_function(message(f, EA.GaussHermite(16)))
+    @test lp_gh(0.3) == lp_gh(0.3)
+
+    # The error of the inner draws then averages out over the outer points of a target, as it
+    # does when each point has an expectation of its own; shared draws make it about 5 times larger
+    q = NormalMeanVariance(0.2, 1.5)
+    exact = natural_gradient_target(message(f, EA.GaussHermite(64)), q, nothing)
+    errors = map(1:50) do seed
+        t = natural_gradient_target(message(f, EA.MonteCarlo(200, StableRNG(seed))), q, nothing)
+        return sqrt(sum(abs2, t .- exact) / sum(abs2, exact))
+    end
+    @test sum(errors) / length(errors) < 0.1
+
+    # `-Inf` at every point, or `NaN` at one: the value is not finite, and its derivative is `NaN`
+    never(; out, a, b) = a - Inf
+    lp_never = log_density_function(message(never, EA.GaussHermite(16)))
+    @test lp_never(0.3) == -Inf
+    @test isnan(ForwardDiff.derivative(lp_never, 0.3))
+    undefined(; out, a, b) = b > 1 ? a * NaN : f(; out, a, b)
+    lp_undefined = log_density_function(message(undefined, EA.GaussHermite(16)))
+    @test isnan(lp_undefined(0.3))
+    @test isnan(ForwardDiff.derivative(lp_undefined, 0.3))
+end
