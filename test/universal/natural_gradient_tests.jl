@@ -320,7 +320,7 @@ end
     using MessagePassingRulesBase: NodeFunctionLogPdf
     using ClosedFormExpectations: LogGammaKernel
     import DeltaMessagePassingRules: natural_gradient_target, closed_form_integrand, closed_form_target, PulledBack,
-        gaussian_target, family_target, log_density_function, site, NaturalGradientForm
+        PushforwardMessage, gaussian_target, family_target, log_density_function, site, NaturalGradientForm
 
     # A Poisson count `y` through a log rate: the message on the rate, Gamma(y + 1, 1), pulled
     # back through `exp`, is the kernel `LogGammaKernel(1, y)`, also for `y = 0`
@@ -345,6 +345,38 @@ end
         @test natural_gradient_target(message, q, nothing) == closed_form_target(ℓ, q)
         @test closed_form_target(ℓ, q) ≈ family_target(log_density_function(message), q, nothing) rtol = 1.0e-8
     end
+
+    # A normal message (proper or improper) pushed forward through `exp` has log-density
+    # `(ξ - 1) log λ - (w / 2) (log λ)²`, hitting the closed form at a Gamma belief.
+    for (m, v) in ((0.5, 0.4), (-1.0, 3.0)), (a, b) in ((3.0, 2.0), (0.8, 0.5))
+        pushed = PushforwardMessage(exp, (NormalMeanVariance(m, v),))
+        q = GammaShapeRate(a, b)
+        as, bs = reference_gamma_target_of_lognormal(m, v, q)
+        closed = natural_gradient_target(pushed, q, nothing)
+        @test closed ≈ [as - 1, -bs] rtol = 1.0e-12
+        @test closed ≈ family_target(log_density_function(pushed), q, nothing) rtol = 1.0e-8
+    end
+    # Improper normal pushed through `exp` still has a well-defined kernel and finite Gamma target
+    imp_pushed = PushforwardMessage(exp, (NormalWeightedMeanPrecision(0.2, -0.5),))
+    @test logpdf(imp_pushed, 2.0) ≈ (0.2 - 1.0) * log(2.0) - (-0.5 / 2) * log(2.0)^2
+    @test logpdf(imp_pushed, -1.0) == -Inf
+    q_g = GammaShapeRate(2.5, 1.5)
+    @test natural_gradient_target(imp_pushed, q_g, nothing) ≈
+        family_target(log_density_function(imp_pushed), q_g, nothing) rtol = 1.0e-8
+
+    # A proper Gamma message pushed forward through `log` has log-density `a z - b eᶻ`
+    # (LogGammaKernel(1 / b, a)), hitting the closed form at a normal belief.
+    for (a, b) in ((3.0, 2.0), (0.8, 0.5)), (m, v) in ((0.3, 0.5), (-1.0, 2.0))
+        pushed = PushforwardMessage(log, (GammaShapeRate(a, b),))
+        q = NormalMeanVariance(m, v)
+        @test closed_form_integrand(pushed) isa LogGammaKernel
+        @test closed_form_integrand(pushed)(0.4) ≈ a * 0.4 - b * exp(0.4)
+        ξ, Λ = reference_gaussian_target_of_gamma(a + 1.0, b, q)
+        closed = natural_gradient_target(pushed, q, nothing)
+        @test closed ≈ [ξ, -Λ / 2] rtol = 1.0e-12
+        @test closed ≈ gaussian_target(log_density_function(pushed), q, nothing) rtol = 1.0e-9
+    end
+    @test isnothing(closed_form_integrand(PushforwardMessage(log, (GammaShapeRate(-0.5, 1.0),))))
 
     # A Laplace message, `-|x - μ| / θ`, at a normal belief, which the quadrature handles poorly at
     # the kink: `E[ℓ'] = (2Φ((μ - m)/σ) - 1) / θ` and `E[ℓ''] = -2 q(μ) / θ`

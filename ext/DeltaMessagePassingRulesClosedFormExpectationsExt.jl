@@ -4,9 +4,9 @@
 module DeltaMessagePassingRulesClosedFormExpectationsExt
 
 using DeltaMessagePassingRules, ExponentialFamily, BayesBase, Distributions
-using DeltaMessagePassingRules: PulledBack
+using DeltaMessagePassingRules: PulledBack, PushforwardMessage, is_proper_message
 using MessagePassingRulesBase: NodeFunctionLogPdf
-using ClosedFormExpectations: ClosedFormExpectation, LogGammaKernel
+using ClosedFormExpectations: ClosedFormExpectations, ClosedFormExpectation, LogGammaKernel
 
 # A Gamma message of shape `a` and rate `b` pulled back through `λ = eᶻ` is `(a - 1) z - b eᶻ`, the
 # kernel `LogGammaKernel(1 / b, a - 1)`, for any shape: a Poisson count of zero gives `a = 1`
@@ -15,6 +15,33 @@ function DeltaMessagePassingRules.closed_form_integrand(
     )
     outbound = message.logpdf.outbound
     return LogGammaKernel(scale(outbound), shape(outbound) - 1)
+end
+
+# A normal message (proper or improper, in natural parameters `(ξ, w)`) pushed forward through
+# `λ = eᶻ` has log-density `(ξ - 1) log λ - (w / 2) (log λ)²`, whose natural-gradient target at a
+# Gamma belief has a closed form: `LogNormalKernel(ξ, w)` when available in ClosedFormExpectations,
+# or `LogNormal(m, σ)` for proper messages on older versions.
+function DeltaMessagePassingRules.closed_form_integrand(
+        message::PushforwardMessage{typeof(exp), <:Tuple{UnivariateNormalDistributionsFamily}}
+    )
+    d = only(message.inputs)
+    if isdefined(ClosedFormExpectations, :LogNormalKernel)
+        ξ, w = weightedmean_precision(d)
+        return ClosedFormExpectations.LogNormalKernel(float(ξ), float(w))
+    end
+    is_proper_message(d) || return nothing
+    return LogNormal(float(mean(d)), float(std(d)))
+end
+
+# A proper Gamma message pushed forward through `z = log λ` has log-density `a z - b eᶻ` (with the
+# Jacobian `eᶻ`), the kernel `LogGammaKernel(1 / b, a)`, whose target at a normal belief has a
+# closed form.
+function DeltaMessagePassingRules.closed_form_integrand(
+        message::PushforwardMessage{typeof(log), <:Tuple{GammaDistributionsFamily}}
+    )
+    d = only(message.inputs)
+    is_proper_message(d) || return nothing
+    return LogGammaKernel(scale(d), shape(d))
 end
 
 # At a Gaussian, by Bonnet's and Price's theorems: with `(∂μ, ∂σ)` the gradient in the mean and

@@ -6,6 +6,16 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 
 ## [Unreleased]
 
+### Performance
+
+- `PushforwardMessage(exp, (Normal,))` now evaluates its exact log-density directly for both proper
+  (`LogNormal`) and improper (`(ξ - 1) log λ - (w / 2) (log λ)²`) univariate Gaussian inputs.
+- `DeltaMessagePassingRulesClosedFormExpectationsExt` now maps `PushforwardMessage(exp, (Normal,))`
+  to `LogNormalKernel` (or `LogNormal` on older `ClosedFormExpectations`) and
+  `PushforwardMessage(log, (Gamma,))` to `LogGammaKernel`, so natural-gradient targets for
+  `exp`/`log` pushforward messages evaluate in closed form via `ClosedFormExpectations` instead of
+  numerical quadrature.
+
 ## [1.4.0]
 
 ### Added
