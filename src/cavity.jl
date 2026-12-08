@@ -195,6 +195,17 @@ end
 
 (density::UnpreparedDensity)(z) = throw(density.error)
 
+function log_density(::typeof(exp), inputs::Tuple{UnivariateNormalDistributionsFamily}, backend, monotone = monotone_pushforward(exp, inputs))
+    d = only(inputs)
+    if is_proper_message(d)
+        m, s = float(mean(d)), float(std(d))
+        return z -> z > 0 ? logpdf(LogNormal(m, s), z) : oftype(float(z), -Inf)
+    end
+    ξ, w = weightedmean_precision(d)
+    ξf, wf = float(ξ), float(w)
+    return z -> z > 0 ? (lx = log(z); (ξf - one(ξf)) * lx - (wf / 2) * lx^2) : oftype(float(z), -Inf)
+end
+
 function log_density(f, inputs, backend, monotone = monotone_pushforward(f, inputs))
     if !isnothing(monotone)
         (; input, domain, g, u0, s) = monotone
@@ -286,6 +297,8 @@ end
 # The domain of a pushforward through a monotone function: the image of its input's support, as
 # `exp` maps the real line onto the positive numbers, so that the product it is a factor of is
 # projected there; `nothing` where it is not known
+EA.domain(::PushforwardMessage{typeof(exp), <:Tuple{UnivariateNormalDistributionsFamily}}) = EA.Positive()
+
 function EA.domain(message::PushforwardMessage)
     monotone = monotone_pushforward(message)
     isnothing(monotone) && return nothing
