@@ -138,8 +138,9 @@ function tilted_joint_message(node, target, ctx, args, propagation)
     names, name = Tuple(interfaces(node)), target_edge(target)
     all(other -> other === name || haskey(messages, other), names) || return nothing
     inputs = map(other -> other === name ? nothing : messages[other], names)
-    joint_inputs_message(inputs) || return nothing
-    message = TiltedJointMessage(nodefunction(node), nothing, inputs, names, findfirst(isequal(name), names), expectation_backend(ctx))
+    backend = expectation_backend(ctx)
+    joint_inputs_message(propagation, inputs, backend) || return nothing
+    message = TiltedJointMessage(nodefunction(node), nothing, inputs, names, findfirst(isequal(name), names), backend)
     return finite_discrete_outbound(node, target, inputs, message)
 end
 
@@ -197,6 +198,8 @@ function joint_inputs_message(inputs)
     return all(input -> input isa GaussianMessage, random) ||
         all(input -> input isa DiscreteDistribution && is_closed_form(input) && is_proper_message(input), random)
 end
+
+joint_inputs_message(propagation, inputs, backend) = joint_inputs_message(inputs)
 
 # The message towards `target`: the node's log-density with the target free, in expectation over
 # every other input
@@ -356,7 +359,8 @@ function pullback_message(node, f, outbound, order, target, values, ctx, args, p
     # other inputs' messages, unless one of them comes as a mean-field marginal in `args.q`
     if !isnothing(propagation) && all(input -> last(input) isa PointMass, rule_inputs(node, args.q))
         inputs = map(key -> key == target_key(target) ? nothing : values[key], Tuple(order))
-        joint_inputs_message(inputs) && return TiltedJointMessage(f, outbound, inputs, nothing, k, expectation_backend(ctx))
+        backend = expectation_backend(ctx)
+        joint_inputs_message(propagation, inputs, backend) && return TiltedJointMessage(f, outbound, inputs, nothing, k, backend)
     end
     prepared = prepare_expectation(expectation_backend(ctx), FactorizedJoint(map(key -> values[key], others)))
     return NodeFunctionLogPdf(ExpectedPullBack(f, outbound, prepared, Val(k)))

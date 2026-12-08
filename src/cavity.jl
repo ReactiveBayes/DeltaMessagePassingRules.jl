@@ -583,32 +583,46 @@ function (lp::PreparedTiltedLogPdf)(x)
     return first(EA.tilted_mean_cov(lp.prepared, v -> lp.factor(x, v)))
 end
 
+# Convert proper `ExponentialFamilyDistribution` messages (such as Beta or Gamma sites) into their
+# `Distributions` counterparts for quadrature point preparation.
+expectation_density(d::ExponentialFamilyDistribution) = convert(Distribution, d)
+expectation_density(d) = d
+
 function prepare_tilted_logpdf(message::TiltedJointMessage)
     free = joint_layout(message)
     densities = map(i -> message.inputs[i], free)
     if all(density -> is_closed_form(density) && is_proper_message(density), densities)
         if length(densities) == 1
-            d = densities[1]
+            d = expectation_density(densities[1])
             chosen = BayesBase.which_expectation_backend(message.backend, Any, typeof(d))
             isnothing(chosen) && throw(BayesBase.UnsupportedExpectationError(message.backend, message.f, d))
             tf = make_tilted_factor(message, free; single_other = true)
             return prepared_tilted_logpdf(tf, chosen, d)
         end
-        joint = FactorizedJoint(densities)
+        joint = FactorizedJoint(map(expectation_density, densities))
         chosen = BayesBase.which_expectation_backend(message.backend, Any, typeof(joint))
         isnothing(chosen) && throw(BayesBase.UnsupportedExpectationError(message.backend, message.f, joint))
         tf = make_tilted_factor(message, free; single_other = false)
         return prepared_tilted_logpdf(tf, chosen, joint)
     end
     # an improper or a raw message among them, which no backend has points for: the integral of
-    # the tilted density by Laplace's method
+    # the tilted density by Laplace's method (in unconstrained domain coordinates when needed)
     tf = make_tilted_factor(message, free; single_other = false)
     layout = map(value_dimension, densities)
     start = pack(map(input_start, densities))
+    domain = tilted_laplace_domain(densities, layout)
     return function (x)
         logp = v -> (others = map(j -> unpack(v, layout, j), eachindex(free)); tf(x, others) + sum(j -> message_logdensity(densities[j], others[j]), eachindex(free)))
-        return EA.laplace(logp, start).logZ
+        res = isnothing(domain) ? EA.laplace(logp, start) : EA.laplace(logp, start, domain)
+        return res.logZ
     end
+end
+
+function tilted_laplace_domain(densities, layout)
+    domains = map(d -> something(EA.domain(d), EA.RealLine()), densities)
+    all(d -> d isa EA.RealLine, domains) && return nothing
+    any(i -> layout[i] != 0 && !(domains[i] isa EA.RealLine), eachindex(layout)) && return nothing
+    return EA.Componentwise(Tuple(Iterators.flatten(map((d, dim) -> dim == 0 ? (d,) : ntuple(_ -> EA.RealLine(), dim), domains, layout))))
 end
 
 BayesBase.insupport(::TiltedJointMessage, x) = true
@@ -690,11 +704,25 @@ function same_density(a::GaussianMessage, b::GaussianMessage, tol = 0)
     scale = 1 + max(maximum(abs, ξb), maximum(abs, Wb))
     return max(maximum(abs, ξa .- ξb), maximum(abs, Wa .- Wb)) <= tol * scale
 end
+function same_density(a::GammaDistributionsFamily, b::GammaDistributionsFamily, tol = 0)
+    (αa, βa), (αb, βb) = (float(shape(a)), float(rate(a))), (float(shape(b)), float(rate(b)))
+    scale = 1 + max(abs(αb), abs(βb))
+    return max(abs(αa - αb), abs(βa - βb)) <= tol * scale
+end
+function same_density(a::ExponentialFamilyDistribution, b::ExponentialFamilyDistribution, tol = 0)
+    ExponentialFamily.exponential_family_typetag(a) === ExponentialFamily.exponential_family_typetag(b) || return false
+    ExponentialFamily.getconditioner(a) == ExponentialFamily.getconditioner(b) || return false
+    ηa, ηb = getnaturalparameters(a), getnaturalparameters(b)
+    size(ηa) == size(ηb) || return false
+    scale = 1 + maximum(abs, ηb)
+    return maximum(abs, ηa .- ηb) <= tol * scale
+end
 
 message_logdensity_kernel(c, z) = ((ξ, W) = weightedmean_precision(c); gaussian_logkernel(ξ, W, z))
 
 # Where the inputs' tilted density starts: each input's mean where its precision solves
 input_start(input::GaussianMessage) = ((ξ, W) = weightedmean_precision(input); kernel_start(ξ, W))
+input_start(input::GammaDistributionsFamily) = is_proper_message(input) ? mean(input) : one(float(shape(input)))
 input_start(input) = mean(input)
 # a raw message, which has no mean: the mean of a factor that has one, or the middle of its domain
 function input_start(input::RawDensity)
@@ -801,10 +829,15 @@ weighted_mean_precision(ξ::AbstractVector, W::AbstractMatrix) = MvNormalWeighte
 # which neither a site, a pulled-back message's density nor `cavity_energy` depends on.
 const WeightedMeanGaussian = Union{NormalWeightedMeanPrecision, MvNormalWeightedMeanPrecision}
 message_logdensity(message::WeightedMeanGaussian, x) = ((ξ, W) = weightedmean_precision(message); gaussian_logkernel(ξ, W, x))
+message_logdensity(message::GaussianMessage, x) = is_proper_message(message) ? logpdf(message, x) : ((ξ, W) = weightedmean_precision(message); gaussian_logkernel(ξ, W, x))
+message_logdensity(message::GammaShapeRate, x) = is_proper_message(message) ? logpdf(message, x) : (shape(message) - 1) * log(x) - rate(message) * x
 message_logdensity(message, x) = logpdf(message, x)
 
 # Whether a message has a normaliser: a proper Gaussian, GammaShapeRate, or EF distribution
-is_proper_message(message::WeightedMeanGaussian) = ((_, W) = weightedmean_precision(message); W isa Real ? W > 0 : isposdef(Symmetric(Matrix(W))))
+function is_proper_message(message::GaussianMessage)
+    _, W = weightedmean_precision(message)
+    return W isa Real ? isfinite(W) && W > 0 : all(isfinite, W) && isposdef(Symmetric(Matrix(W)))
+end
 is_proper_message(message::GammaShapeRate) = shape(message) > 0 && rate(message) > 0
 is_proper_message(message::ExponentialFamilyDistribution) = isproper(message)
 is_proper_message(message) = true

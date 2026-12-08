@@ -693,3 +693,86 @@ end
     @test isnan(lp_undefined(0.3))
     @test isnan(ForwardDiff.derivative(lp_undefined, 0.3))
 end
+
+@testitem "NaturalGradientForm(belief_propagation = :all): BP over Gamma, Beta, and EF messages" tags = [:universal] begin
+    using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily, MessagePassingRulesBase
+    using MessagePassingRulesBase: RuleArgs, RuleContext, Target, call_fallback, unwrap_fallback
+    import DeltaMessagePassingRules: ExpectationRuleFallback, NaturalGradientForm, TiltedJointMessage, same_density, joint_inputs_message
+    import ExpectationApproximations as EA
+
+    @test_throws ArgumentError NaturalGradientForm(belief_propagation = :invalid)
+    @test sprint(show, NaturalGradientForm()) == "NaturalGradientForm(alpha = 0.5, beta = 0.2, max_step = Inf, tol = 1.0e-8)"
+    @test sprint(show, NaturalGradientForm(belief_propagation = :all)) ==
+        "NaturalGradientForm(alpha = 0.5, beta = 0.2, max_step = Inf, tol = 1.0e-8, belief_propagation = :all)"
+
+    struct TestBPNormalPrec{M, T} <: ContinuousUnivariateDistribution
+        μ::M
+        τ::T
+    end
+    BayesBase.logpdf(d::TestBPNormalPrec, y) = (log(d.τ) - log(2π) - d.τ * (y - d.μ)^2) / 2
+    BayesBase.insupport(::TestBPNormalPrec, y) = true
+    @define_factor_node(node = TestBPNormalPrec, type = Stochastic, interfaces = [:out, :μ, :τ])
+
+    ctx = RuleContext(expectation = EA.EADefault())
+    α, β, y = 3.0, 2.0, 1.5
+    args_gamma = RuleArgs(m = (out = PointMass(y), τ = GammaShapeRate(α, β)))
+
+    # Default keeps expected log-density; `:all` sends BP TiltedJointMessage matching exact Student-t
+    m_default, _ = unwrap_fallback(call_fallback(ExpectationRuleFallback(NaturalGradientForm()), TestBPNormalPrec, Target(:μ), nothing, ctx, args_gamma))
+    m_bp, _ = unwrap_fallback(call_fallback(ExpectationRuleFallback(NaturalGradientForm(belief_propagation = :all)), TestBPNormalPrec, Target(:μ), nothing, ctx, args_gamma))
+    @test !(m_default isa TiltedJointMessage)
+    @test m_bp isa TiltedJointMessage
+    student_t = y + sqrt(β / α) * TDist(2α)
+    for x in (-0.5, 1.0, 2.5)
+        @test logpdf(m_bp, x) ≈ logpdf(student_t, x) rtol = 1.0e-10
+    end
+
+    # Improper Gamma cavity forms a TiltedJointMessage and integrates in Positive() via Laplace
+    args_improper = RuleArgs(m = (out = PointMass(y), τ = GammaShapeRate(2.0, -0.1)))
+    m_imp, _ = unwrap_fallback(call_fallback(ExpectationRuleFallback(NaturalGradientForm(belief_propagation = :all)), TestBPNormalPrec, Target(:μ), nothing, ctx, args_improper))
+    @test m_imp isa TiltedJointMessage
+    @test isfinite(logpdf(m_imp, 0.5))
+
+    # Explicit mean-field marginal in args.q still disables BP even under `:all`
+    args_mf = RuleArgs(m = (out = PointMass(y),), q = (τ = GammaShapeRate(α, β),))
+    m_mf, _ = unwrap_fallback(call_fallback(ExpectationRuleFallback(NaturalGradientForm(belief_propagation = :all)), TestBPNormalPrec, Target(:μ), nothing, ctx, args_mf))
+    @test !(m_mf isa TiltedJointMessage)
+
+    # ExponentialFamilyDistribution (e.g. Beta site) integrates cleanly via expectation_density
+    struct TestBPBernoulli{P} <: DiscreteUnivariateDistribution
+        p::P
+    end
+    BayesBase.logpdf(d::TestBPBernoulli, y) = y == 1 ? log(d.p) : log1p(-d.p)
+    BayesBase.insupport(::TestBPBernoulli, y) = y == 0 || y == 1
+    @define_factor_node(node = TestBPBernoulli, type = Stochastic, interfaces = [:out, :p])
+    ef_beta = convert(ExponentialFamilyDistribution, Beta(2.0, 3.0))
+    m_ef, _ = unwrap_fallback(
+        call_fallback(
+            ExpectationRuleFallback(NaturalGradientForm(belief_propagation = :all)),
+            TestBPBernoulli, Target(:out), nothing, ctx, RuleArgs(m = (p = ef_beta,)),
+        )
+    )
+    # finite_discrete_outbound collapses the BP message towards `:out` into DiscreteNonParametric
+    @test logpdf(m_ef, 1) ≈ log(2.0 / 5.0) rtol = 1.0e-10
+    @test logpdf(m_ef, 0) ≈ log(3.0 / 5.0) rtol = 1.0e-10
+
+    # same_density for Gamma and ExponentialFamilyDistribution
+    @test same_density(GammaShapeRate(2.0, 3.0), Gamma(2.0, 1 / 3), 1.0e-12)
+    @test !same_density(GammaShapeRate(2.0, 3.0), GammaShapeRate(2.1, 3.0), 1.0e-6)
+    @test same_density(ef_beta, convert(ExponentialFamilyDistribution, Beta(2.0, 3.0)), 1.0e-12)
+
+    # Improper NormalMeanVariance (e.g. from `+` rule on an improper Gaussian site) is detected
+    # by is_proper_message and routed through the Laplace path without throwing DomainError
+    imp_gauss = NormalMeanVariance(1.0, -5.0)
+    @test !DeltaMessagePassingRules.is_proper_message(imp_gauss)
+    @test isfinite(DeltaMessagePassingRules.message_logdensity(imp_gauss, 0.5))
+    args_imp_g = RuleArgs(m = (out = PointMass(y), μ = imp_gauss))
+    m_imp_g, _ = unwrap_fallback(
+        call_fallback(
+            ExpectationRuleFallback(NaturalGradientForm(belief_propagation = :all)),
+            TestBPNormalPrec, Target(:τ), nothing, ctx, args_imp_g,
+        )
+    )
+    @test m_imp_g isa TiltedJointMessage
+    @test isfinite(logpdf(m_imp_g, 2.0))
+end
