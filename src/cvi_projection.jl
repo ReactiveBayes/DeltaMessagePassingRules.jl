@@ -61,8 +61,8 @@ end
 The Delta node's projection method, for [`DeltaApproximation`](@ref)`(method = CVIProjection())`:
 it samples the inputs, pushes the samples through the function, and projects the result onto an
 exponential family with ExponentialFamilyProjection. It takes messages of any family the
-projection can target, where [`Unscented`](@extref MessagePassingRulesApproximations.Unscented)
-and [`Linearization`](@extref MessagePassingRulesApproximations.Linearization) take normals only.
+projection can target, where [`Unscented`](@extref ExpectationApproximations.MPRACompat.Unscented)
+and [`Linearization`](@extref ExpectationApproximations.MPRACompat.Linearization) take normals only.
 
 Its rules are in the package extension `DeltaMessagePassingRulesProjectionExt`, loaded with
 `using ExponentialFamilyProjection`; until then `DeltaApproximation` does not accept the method,

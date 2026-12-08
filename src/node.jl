@@ -28,8 +28,8 @@ struct DeltaFn{F} end
     is_delta_node_compatible(method) -> Val{Bool}
 
 Whether [`DeltaApproximation`](@ref) accepts the approximation method `method`: `Val(true)` for
-[`Unscented`](@extref MessagePassingRulesApproximations.Unscented) and
-[`Linearization`](@extref MessagePassingRulesApproximations.Linearization), and for
+[`Unscented`](@extref ExpectationApproximations.MPRACompat.Unscented) and
+[`Linearization`](@extref ExpectationApproximations.MPRACompat.Linearization), and for
 [`CVIProjection`](@ref) once ExponentialFamilyProjection is loaded; `Val(false)` for anything
 else. Every constructor of `DeltaApproximation` checks it.
 
@@ -51,9 +51,9 @@ has no rules without it.
 # Keywords
 
 - `method`: the approximation method, required, with no default. One of
-  - [`Unscented`](@extref MessagePassingRulesApproximations.Unscented)`()`, the unscented
+  - [`Unscented`](@extref ExpectationApproximations.MPRACompat.Unscented)`()`, the unscented
     transform, for normal messages;
-  - [`Linearization`](@extref MessagePassingRulesApproximations.Linearization)`()`, the
+  - [`Linearization`](@extref ExpectationApproximations.MPRACompat.Linearization)`()`, the
     first-order expansion at the inputs' means, for normal messages;
   - [`CVIProjection`](@ref)`()`, deprecated, sampling and projection onto an exponential family,
     for any messages; its rules are in a package extension, loaded with `using
