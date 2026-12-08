@@ -318,7 +318,7 @@ end
 @testitem "natural_gradient_target: in closed form with ClosedFormExpectations" tags = [:universal] setup = [NaturalGradientClosedForms] begin
     using DeltaMessagePassingRules, BayesBase, Distributions, ExponentialFamily
     using MessagePassingRulesBase: NodeFunctionLogPdf
-    using ClosedFormExpectations: LogGammaKernel
+    using ClosedFormExpectations: LogGammaKernel, LogNormalKernel
     import DeltaMessagePassingRules: natural_gradient_target, closed_form_integrand, closed_form_target, PulledBack,
         PushforwardMessage, gaussian_target, family_target, log_density_function, site, NaturalGradientForm
 
@@ -347,22 +347,30 @@ end
     end
 
     # A normal message (proper or improper) pushed forward through `exp` has log-density
-    # `(ξ - 1) log λ - (w / 2) (log λ)²`, hitting the closed form at a Gamma belief.
+    # `(ξ - 1) log λ - (w / 2) (log λ)²` (`LogNormalKernel(ξ, w)`), hitting the closed form at a
+    # Gamma belief.
     for (m, v) in ((0.5, 0.4), (-1.0, 3.0)), (a, b) in ((3.0, 2.0), (0.8, 0.5))
         pushed = PushforwardMessage(exp, (NormalMeanVariance(m, v),))
         q = GammaShapeRate(a, b)
+        @test closed_form_integrand(pushed) isa LogNormalKernel
         as, bs = reference_gamma_target_of_lognormal(m, v, q)
         closed = natural_gradient_target(pushed, q, nothing)
         @test closed ≈ [as - 1, -bs] rtol = 1.0e-12
         @test closed ≈ family_target(log_density_function(pushed), q, nothing) rtol = 1.0e-8
     end
-    # Improper normal pushed through `exp` still has a well-defined kernel and finite Gamma target
-    imp_pushed = PushforwardMessage(exp, (NormalWeightedMeanPrecision(0.2, -0.5),))
-    @test logpdf(imp_pushed, 2.0) ≈ (0.2 - 1.0) * log(2.0) - (-0.5 / 2) * log(2.0)^2
-    @test logpdf(imp_pushed, -1.0) == -Inf
+    # Flat and improper normals pushed through `exp` hit the same closed-form `LogNormalKernel`
     q_g = GammaShapeRate(2.5, 1.5)
-    @test natural_gradient_target(imp_pushed, q_g, nothing) ≈
-        family_target(log_density_function(imp_pushed), q_g, nothing) rtol = 1.0e-8
+    for (ξ, w) in ((0.0, 0.0), (0.2, -0.5))
+        imp_pushed = PushforwardMessage(exp, (NormalWeightedMeanPrecision(ξ, w),))
+        @test logpdf(imp_pushed, 2.0) ≈ (ξ - 1.0) * log(2.0) - (w / 2) * log(2.0)^2
+        @test logpdf(imp_pushed, -1.0) == -Inf
+        ℓ = closed_form_integrand(imp_pushed)
+        @test ℓ isa LogNormalKernel
+        @test !isnothing(closed_form_target(ℓ, q_g))
+        @test natural_gradient_target(imp_pushed, q_g, nothing) == closed_form_target(ℓ, q_g)
+        @test natural_gradient_target(imp_pushed, q_g, nothing) ≈
+            family_target(log_density_function(imp_pushed), q_g, nothing) rtol = 1.0e-8
+    end
 
     # A proper Gamma message pushed forward through `log` has log-density `a z - b eᶻ`
     # (LogGammaKernel(1 / b, a)), hitting the closed form at a normal belief.
