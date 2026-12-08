@@ -15,6 +15,22 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
   support for `Gamma` and `ExponentialFamilyDistribution` messages. The default `:default` preserves
   existing behaviour.
 
+### Fixed
+
+- `is_proper_message` checks every Gaussian message, not only the weighted-mean form: a normal in
+  mean–variance or mean–precision form with a negative or non-finite variance or precision is
+  improper, and a tilted joint message integrates it through its kernel, as it does a weighted-mean
+  one, instead of through its `logpdf`, which is undefined there.
+
+### Performance
+
+- `PushforwardMessage(exp, (Normal,))` now evaluates its exact log-density directly for both proper
+  (`LogNormal`) and improper (`(ξ - 1) log λ - (w / 2) (log λ)²`) univariate Gaussian inputs.
+- `DeltaMessagePassingRulesClosedFormExpectationsExt` now maps `PushforwardMessage(exp, (Normal,))`
+  to `LogNormalKernel` and `PushforwardMessage(log, (Gamma,))` to `LogGammaKernel`, so
+  natural-gradient targets for `exp`/`log` pushforward messages evaluate in closed form via
+  `ClosedFormExpectations` instead of numerical quadrature.
+
 ## [1.4.0]
 
 ### Added

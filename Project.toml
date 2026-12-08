@@ -27,7 +27,7 @@ DeltaMessagePassingRulesProjectionExt = "ExponentialFamilyProjection"
 [compat]
 Aqua = "0.8"
 BayesBase = "1.7"
-ClosedFormExpectations = "1"
+ClosedFormExpectations = "1.1"
 Compat = "4.10"
 Distributions = "0.25"
 Documenter = "1"

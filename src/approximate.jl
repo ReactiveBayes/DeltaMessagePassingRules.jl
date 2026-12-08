@@ -2,8 +2,8 @@
     approximate_normal(method, f, distributions::Tuple)
 
 The normal approximation of `f(x₁, …, xₙ)` for independent normal inputs `distributions`, by
-`method`, [`Unscented`](@extref MessagePassingRulesApproximations.Unscented) or
-[`Linearization`](@extref MessagePassingRulesApproximations.Linearization): a normal with the
+`method`, [`Unscented`](@extref ExpectationApproximations.MPRACompat.Unscented) or
+[`Linearization`](@extref ExpectationApproximations.MPRACompat.Linearization): a normal with the
 pushforward's mean and covariance, univariate or multivariate as the output of `f` is. The
 message rules towards `out`, and towards an input through a known inverse, are this call.
 """
@@ -31,7 +31,7 @@ The mean `μ` and covariance `Σ` of `f` of the inputs, and the cross-covariance
 with it, by `method`, for inputs with means `μs` and covariances `Σs` (tuples, one entry per
 input) whose joint has mean `μ_in` and covariance `Σ_in`. The rule for the joint over the inputs
 smooths these with the message from `out`, by
-[`smoothRTS`](@extref MessagePassingRulesApproximations.smoothRTS).
+[`smoothRTS`](@extref ExpectationApproximations.MPRACompat.smoothRTS).
 """
 function forward_statistics end
 

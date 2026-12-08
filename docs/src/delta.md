@@ -37,11 +37,11 @@ normal with the same mean and covariance:
 \qquad \mathrm{in}_k \sim \overrightarrow{\mu}(\mathrm{in}_k).
 ```
 
-[`Unscented`](@extref MessagePassingRulesApproximations.Unscented) estimates these moments from
-sigma points, and [`Linearization`](@extref MessagePassingRulesApproximations.Linearization)
+[`Unscented`](@extref ExpectationApproximations.MPRACompat.Unscented) estimates these moments from
+sigma points, and [`Linearization`](@extref ExpectationApproximations.MPRACompat.Linearization)
 from the first-order expansion of `f` at the inputs' means. Towards the inputs, the joint belief
 over them is the forward joint corrected by the message from `out`, with a Rauch–Tung–Striebel
-step, [`smoothRTS`](@extref MessagePassingRulesApproximations.smoothRTS).
+step, [`smoothRTS`](@extref ExpectationApproximations.MPRACompat.smoothRTS).
 
 ## Interfaces
 
@@ -69,8 +69,8 @@ node's default algorithm,
 [`DefaultAlgorithm`](@extref MessagePassingRulesBase.DefaultAlgorithm), has no rules. It takes
 two keywords:
 
-- `method`, required: [`Unscented`](@extref MessagePassingRulesApproximations.Unscented)`()`,
-  [`Linearization`](@extref MessagePassingRulesApproximations.Linearization)`()`, or the
+- `method`, required: [`Unscented`](@extref ExpectationApproximations.MPRACompat.Unscented)`()`,
+  [`Linearization`](@extref ExpectationApproximations.MPRACompat.Linearization)`()`, or the
   deprecated [`CVIProjection`](@ref)`()`, once ExponentialFamilyProjection is loaded;
 - `inverse`, default `nothing`: a known inverse of `f`, or a tuple of them, one per input.
 
@@ -179,8 +179,8 @@ It is the message the inverse gave, mean `1` and variance `0.5`, since `f` is af
 ## Limitations
 
 - The node has rules only under a [`DeltaApproximation`](@ref), which has no default method.
-- [`Unscented`](@extref MessagePassingRulesApproximations.Unscented) and
-  [`Linearization`](@extref MessagePassingRulesApproximations.Linearization) take normal messages
+- [`Unscented`](@extref ExpectationApproximations.MPRACompat.Unscented) and
+  [`Linearization`](@extref ExpectationApproximations.MPRACompat.Linearization) take normal messages
   only, univariate or multivariate, and give normal messages. `Linearization` needs `f`
   differentiable by ForwardDiff.
 - Without an inverse, the message towards an input divides the input's share of the joint by the
