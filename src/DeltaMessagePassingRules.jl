@@ -10,8 +10,8 @@ messages through `f` by an approximation method, which the node's algorithm name
   multivariate Gaussian weights and inputs (or an observed `PointMass` input);
 - [`DeltaApproximation`](@ref): its algorithm, which a model must give, holding the method and
   an optional known inverse of `f`;
-- the Gaussian methods [`Unscented`](@extref MessagePassingRulesApproximations.Unscented) and
-  [`Linearization`](@extref MessagePassingRulesApproximations.Linearization), from
+- the Gaussian methods [`Unscented`](@extref ExpectationApproximations.MPRACompat.Unscented) and
+  [`Linearization`](@extref ExpectationApproximations.MPRACompat.Linearization), from
   MessagePassingRulesApproximations, for normal messages;
 - [`CVIProjection`](@ref), sampling and projection onto an exponential family, for messages of
   other families. Its rules are in a package extension, loaded with
