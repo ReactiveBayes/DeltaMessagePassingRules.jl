@@ -6,6 +6,8 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 
 ## [Unreleased]
 
+## [1.5.0]
+
 ### Added
 
 - `NaturalGradientForm(; belief_propagation = :default | :all)`: opt-in belief-propagation
@@ -13,23 +15,25 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
   and proper `ExponentialFamilyDistribution`s) when `belief_propagation = :all`, including Laplace
   integration in unconstrained positive coordinates for improper `Gamma` cavities and `same_density`
   support for `Gamma` and `ExponentialFamilyDistribution` messages. The default `:default` preserves
-  existing behaviour.
+  existing behaviour (#14).
+
+### Changed
+
+- `PushforwardMessage(exp, (Normal,))` now evaluates its exact log-density directly for both proper
+  (`LogNormal`) and improper (`(ξ - 1) log λ - (w / 2) (log λ)²`) univariate Gaussian inputs (#15).
+- `DeltaMessagePassingRulesClosedFormExpectationsExt` now maps `PushforwardMessage(exp, (Normal,))`
+  to `LogNormalKernel` and `PushforwardMessage(log, (Gamma,))` to `LogGammaKernel`, so
+  natural-gradient targets for `exp`/`log` pushforward messages evaluate in closed form via
+  `ClosedFormExpectations` instead of numerical quadrature (#15).
+- The `ClosedFormExpectations` extension requires ClosedFormExpectations 1.1, the first with
+  `LogNormalKernel` (#15).
 
 ### Fixed
 
 - `is_proper_message` checks every Gaussian message, not only the weighted-mean form: a normal in
   mean–variance or mean–precision form with a negative or non-finite variance or precision is
   improper, and a tilted joint message integrates it through its kernel, as it does a weighted-mean
-  one, instead of through its `logpdf`, which is undefined there.
-
-### Performance
-
-- `PushforwardMessage(exp, (Normal,))` now evaluates its exact log-density directly for both proper
-  (`LogNormal`) and improper (`(ξ - 1) log λ - (w / 2) (log λ)²`) univariate Gaussian inputs.
-- `DeltaMessagePassingRulesClosedFormExpectationsExt` now maps `PushforwardMessage(exp, (Normal,))`
-  to `LogNormalKernel` and `PushforwardMessage(log, (Gamma,))` to `LogGammaKernel`, so
-  natural-gradient targets for `exp`/`log` pushforward messages evaluate in closed form via
-  `ClosedFormExpectations` instead of numerical quadrature.
+  one, instead of through its `logpdf`, which is undefined there (#14).
 
 ## [1.4.0]
 
@@ -302,7 +306,8 @@ The first release: the Delta node, a deterministic function of its inputs, under
 [ReactiveMP](https://github.com/ReactiveBayes/ReactiveMP.jl) repository, whose history this
 repository keeps.
 
-[Unreleased]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/ReactiveBayes/DeltaMessagePassingRules.jl/compare/v1.2.1...v1.3.0
