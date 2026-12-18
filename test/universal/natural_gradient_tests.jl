@@ -410,6 +410,34 @@ end
     @test jump.outcome.η ≈ [ξ, -Λ / 2] rtol = 1.0e-12
     @test jump.site isa NormalWeightedMeanPrecision
     @test collect(weightedmean_precision(jump.site)) ≈ [ξ, Λ] rtol = 1.0e-12
+
+    # PiecewiseLinear (LeakyReLU and 3-segment PWL spline): both pullback and pushforward hit
+    # closed-form PiecewiseQuadraticKernel targets at a Gaussian belief (proper and improper)
+    using ClosedFormExpectations: LeakyReLU, PiecewiseLinear, PiecewiseQuadraticKernel
+    for act in (LeakyReLU(0.35, 1.0), PiecewiseLinear((-0.3, 0.3), (0.35, 0.675, 1.0)))
+        for msg in (NormalMeanVariance(0.4, 0.7), NormalWeightedMeanPrecision(0.2, -0.3))
+            q_pwl = NormalMeanVariance(0.25, 0.9)
+            pulled_pwl = NodeFunctionLogPdf(PulledBack(act, msg))
+            @test closed_form_integrand(pulled_pwl) isa PiecewiseQuadraticKernel
+            t_back = natural_gradient_target(pulled_pwl, q_pwl, nothing)
+            @test t_back == closed_form_target(closed_form_integrand(pulled_pwl), q_pwl)
+            @test t_back ≈ gaussian_target(log_density_function(pulled_pwl), q_pwl, nothing) rtol = 1.0e-3
+
+            pushed_pwl = PushforwardMessage(act, (msg,))
+            @test closed_form_integrand(pushed_pwl) isa PiecewiseQuadraticKernel
+            t_fwd = natural_gradient_target(pushed_pwl, q_pwl, nothing)
+            @test t_fwd == closed_form_target(closed_form_integrand(pushed_pwl), q_pwl)
+            @test all(isfinite, t_fwd)
+        end
+    end
+    # Non-monotone PiecewiseLinear falls back cleanly on pushforward (no closed-form pushforward)
+    nonmono_pwl = PiecewiseLinear((0.0,), (-1.0, 1.0))
+    pushed_nonmono = PushforwardMessage(nonmono_pwl, (NormalMeanVariance(0.2, 0.8),))
+    @test isnothing(closed_form_integrand(pushed_nonmono))
+    @test all(isfinite, natural_gradient_target(pushed_nonmono, NormalMeanVariance(0.5, 0.6), nothing))
+    # Custom-density PushforwardMessage on a monotone PiecewiseLinear still resolves closed form
+    custom_pushed = PushforwardMessage(LeakyReLU(0.35, 1.0), (NormalMeanVariance(0.4, 0.7),), nothing, x -> 0.0)
+    @test closed_form_integrand(custom_pushed) isa PiecewiseQuadraticKernel
 end
 
 @testitem "ExpectationRuleFallback: the free-energy term of each site form" tags = [:universal] begin

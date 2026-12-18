@@ -366,10 +366,13 @@ the target has a closed form wherever ClosedFormExpectations has one for the gra
 `∇ E_q[ℓ] = E_q[ℓ(x) ∇ log q(x)]` of the message's log-density `ℓ`, which it computes with
 `BayesBase.expectation_gradient(ClosedFormExpectation(), ℓ, q)`. This covers univariate Gaussian
 and Gamma beliefs. The integrand `ℓ` is `Base.Fix1(logpdf, p)` for a message that is a
-distribution `p`, such as a log-normal or a Laplace message, and ClosedFormExpectations'
-`LogGammaKernel` for a Gamma message pulled back through `exp`, which is the message of a Poisson
-count towards its log rate, `(a - 1) z - b eᶻ`. A package can map its own message type to such an
-integrand with a method of [`closed_form_integrand`](@ref).
+distribution `p`, such as a log-normal or a Laplace message; `LogGammaKernel` for a Gamma message
+pulled back through `exp` (`(a - 1) z - b eᶻ`) or pushed forward through `log`; `LogNormalKernel`
+for a Gaussian message (proper or improper) pushed forward through `exp`; and
+`PiecewiseQuadraticKernel` for a Gaussian message (proper or improper) pulled back or pushed
+forward through a `PiecewiseLinear` activation (including `LeakyReLU` and monotone PWL splines).
+A package can map its own message type to such an integrand with a method of
+[`closed_form_integrand`](@ref).
 
 ### The free energy
 
