@@ -6,6 +6,22 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 
 ## [Unreleased]
 
+## [1.6.0]
+
+### Added
+
+- `DeltaMessagePassingRulesClosedFormExpectationsExt` now maps `PulledBack` and
+  `PushforwardMessage` on `PiecewiseLinear` activations (including `LeakyReLU` and monotone PWL
+  splines) with univariate Gaussian messages (proper or improper) to `PiecewiseQuadraticKernel`,
+  computing exact natural-gradient targets in closed form without quadrature, with direct
+  `monotone_pushforward` and `log_density` fast paths.
+
+### Changed
+
+- The `ClosedFormExpectations` extension requires ClosedFormExpectations 1.3, which introduces
+  `PiecewiseLinear`, `LeakyReLU`, and `PiecewiseQuadraticKernel`.
+- `closed_form_target` for univariate Gaussian beliefs now returns a static `SVector`.
+
 ## [1.5.0]
 
 ### Added
