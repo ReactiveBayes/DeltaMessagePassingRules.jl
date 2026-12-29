@@ -286,12 +286,12 @@ end
 
     # Warm up
     r_in = getresult(@call_message_update_rule(node = DetLinear, target = :in, m = (out = m_out,), q = (w = q_mv, b = q_b)))
-    r_w  = getresult(@call_message_update_rule(node = DetLinear, target = :w,  m = (out = m_out,), q = (b = q_b, in = q_mv)))
-    r_wp = getresult(@call_message_update_rule(node = DetLinear, target = :w,  m = (out = m_out,), q = (b = q_b, in = q_pm)))
+    r_w = getresult(@call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_b, in = q_mv)))
+    r_wp = getresult(@call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_b, in = q_pm)))
 
     # Exact values and symmetry
     ξ_in, W_in = weightedmean_precision(r_in)
-    ξ_w, W_w   = weightedmean_precision(r_w)
+    ξ_w, W_w = weightedmean_precision(r_w)
     ξ_wp, W_wp = weightedmean_precision(r_wp)
     @test ξ_in ≈ (ξ - κ * 0.3) .* μ
     @test W_in ≈ κ .* (μ * μ' + Σ)
@@ -304,9 +304,9 @@ end
     # Only the output W (d×d) and ξ (d) should be allocated — no temporary d×d matrices
     single_out_bytes = sizeof(Float64) * (d * d + d)
     alloc_in = @allocated @call_message_update_rule(node = DetLinear, target = :in, m = (out = m_out,), q = (w = q_mv, b = q_b))
-    alloc_w  = @allocated @call_message_update_rule(node = DetLinear, target = :w,  m = (out = m_out,), q = (b = q_b, in = q_mv))
-    alloc_wp = @allocated @call_message_update_rule(node = DetLinear, target = :w,  m = (out = m_out,), q = (b = q_b, in = q_pm))
+    alloc_w = @allocated @call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_b, in = q_mv))
+    alloc_wp = @allocated @call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_b, in = q_pm))
     @test alloc_in < 1.5 * single_out_bytes
-    @test alloc_w  < 1.5 * single_out_bytes
+    @test alloc_w < 1.5 * single_out_bytes
     @test alloc_wp < 1.5 * single_out_bytes
 end
