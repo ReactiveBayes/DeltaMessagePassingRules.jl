@@ -6,6 +6,15 @@ All notable changes to DeltaMessagePassingRules.jl are documented here. The form
 
 ## [Unreleased]
 
+## [1.6.1]
+
+### Changed
+
+- Replaces `Matrix{T}(Symmetric(κp .* (μ * μ' .+ Σ)))` (and the `PointMass` `κp .* (μ * μ')`
+  branch) in `DetLinear`'s backward `:in` and `:w` rules with a single upper-triangular `@simd` loop
+  (`_detlinear_prec_matrix`), cutting allocations from 3–4 `d×d` matrices to 1 while computing half
+  the entries with exact symmetry.
+
 ## [1.6.0]
 
 ### Added

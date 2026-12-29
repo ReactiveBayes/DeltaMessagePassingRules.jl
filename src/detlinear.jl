@@ -109,6 +109,27 @@ end
     end,
 )
 
+@inline function _detlinear_prec_matrix(::Type{T}, κp::T, μ::AbstractVector, Σ) where {T}
+    d = length(μ)
+    W = Matrix{T}(undef, d, d)
+    @inbounds for j in 1:d
+        κμj = κp * convert(T, μ[j])
+        if isnothing(Σ)
+            @simd for i in 1:j
+                W[i, j] = convert(T, μ[i]) * κμj
+            end
+        else
+            @simd for i in 1:j
+                W[i, j] = convert(T, μ[i]) * κμj + κp * convert(T, Σ[i, j])
+            end
+        end
+    end
+    @inbounds for j in 1:d, i in (j + 1):d
+        W[i, j] = W[j, i]
+    end
+    return W
+end
+
 # Backward (:in): quadratic pullback of m[:out] = (ξ, κ) through q(w), q(b)
 @define_message_update_rule(
     node = DetLinear, target = :in, pure = true,
@@ -128,8 +149,7 @@ end
         end
         κp = max(convert(T, κ), zero(T))
         ξ_in = (convert(T, ξ) - κp * convert(T, μb)) .* convert(AbstractVector{T}, μw)
-        W_in = κp .* (μw * μw' .+ Σw)
-        MvNormalWeightedMeanPrecision(ξ_in, Matrix{T}(Symmetric(W_in)))
+        MvNormalWeightedMeanPrecision(ξ_in, _detlinear_prec_matrix(T, κp, μw, Σw))
     end,
 )
 
@@ -152,8 +172,7 @@ end
         end
         κp = max(convert(T, κ), zero(T))
         ξ_w = (convert(T, ξ) - κp * convert(T, μb)) .* convert(AbstractVector{T}, μh)
-        W_w = isnothing(Σh) ? (κp .* (μh * μh')) : (κp .* (μh * μh' .+ Σh))
-        MvNormalWeightedMeanPrecision(ξ_w, Matrix{T}(Symmetric(W_w)))
+        MvNormalWeightedMeanPrecision(ξ_w, _detlinear_prec_matrix(T, κp, μh, Σh))
     end,
 )
 

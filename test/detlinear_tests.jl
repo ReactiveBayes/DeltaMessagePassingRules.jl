@@ -271,3 +271,42 @@ end
     @test eltype(getresult(@call_message_update_rule(node = DetLinear, target = :in, m = (out = m_out32,), q = (w = q_w32, b = q_b32)))) === Float32
     @test eltype(getresult(@call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out32,), q = (b = q_b32, in = q_in32)))) === Float32
 end
+
+@testitem "DetLinear: backward precision rules allocate only one d×d matrix" begin
+    using DeltaMessagePassingRules, MessagePassingRulesBase, ExponentialFamily, BayesBase, LinearAlgebra
+
+    d = 128
+    μ = collect(range(-1.0, 1.0; length = d))
+    Σ = Matrix{Float64}(I, d, d) + 0.01 .* ones(d, d)
+    q_mv = MvNormalMeanCovariance(μ, Σ)
+    q_pm = PointMass(μ)
+    q_b = PointMass(0.3)
+    m_out = NormalWeightedMeanPrecision(1.2, 0.4)
+    ξ, κ = weightedmean_precision(m_out)
+
+    # Warm up
+    r_in = getresult(@call_message_update_rule(node = DetLinear, target = :in, m = (out = m_out,), q = (w = q_mv, b = q_b)))
+    r_w = getresult(@call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_b, in = q_mv)))
+    r_wp = getresult(@call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_b, in = q_pm)))
+
+    # Exact values and symmetry
+    ξ_in, W_in = weightedmean_precision(r_in)
+    ξ_w, W_w = weightedmean_precision(r_w)
+    ξ_wp, W_wp = weightedmean_precision(r_wp)
+    @test ξ_in ≈ (ξ - κ * 0.3) .* μ
+    @test W_in ≈ κ .* (μ * μ' + Σ)
+    @test issymmetric(W_in)
+    @test W_w ≈ κ .* (μ * μ' + Σ)
+    @test issymmetric(W_w)
+    @test W_wp ≈ κ .* (μ * μ')
+    @test issymmetric(W_wp)
+
+    # Only the output W (d×d) and ξ (d) should be allocated — no temporary d×d matrices
+    single_out_bytes = sizeof(Float64) * (d * d + d)
+    alloc_in = @allocated @call_message_update_rule(node = DetLinear, target = :in, m = (out = m_out,), q = (w = q_mv, b = q_b))
+    alloc_w = @allocated @call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_b, in = q_mv))
+    alloc_wp = @allocated @call_message_update_rule(node = DetLinear, target = :w, m = (out = m_out,), q = (b = q_b, in = q_pm))
+    @test alloc_in < 1.5 * single_out_bytes
+    @test alloc_w < 1.5 * single_out_bytes
+    @test alloc_wp < 1.5 * single_out_bytes
+end
