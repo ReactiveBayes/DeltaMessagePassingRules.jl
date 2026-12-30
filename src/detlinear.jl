@@ -85,6 +85,71 @@ const _DetLinearBias = Union{UnivariateNormalDistributionsFamily, PointMass}
     return nothing
 end
 
+mutable struct _DetLinearOutScratch{T}
+    μh::Vector{T}
+    Σh::Matrix{T}
+    μw::Vector{T}
+    Σw::Matrix{T}
+end
+
+@inline function _detlinear_out_scratch(q_w, m_in)
+    Tw = eltype(mean(q_w))
+    Th = m_in isa PointMass ? eltype(mean(m_in)) : eltype(first(weightedmean_precision(m_in)))
+    T = promote_type(typeof(float(zero(Tw))), typeof(float(zero(Th))))
+    return _DetLinearOutScratch{T}(T[], Matrix{T}(undef, 0, 0), T[], Matrix{T}(undef, 0, 0))
+end
+
+@inline function _wmp_mean_cov!(
+        μ_buf::Vector{T}, Σ_buf::Matrix{T}, d::MvNormalWeightedMeanPrecision,
+    )::Bool where {T <: LinearAlgebra.BlasReal}
+    ξ, W = weightedmean_precision(d)
+    n = length(ξ)
+    if length(μ_buf) != n || size(Σ_buf, 1) != n
+        return false
+    end
+    @inbounds for j in 1:n
+        μ_buf[j] = convert(T, ξ[j])
+        Σ_buf[j, j] = convert(T, W[j, j])
+        @simd for i in 1:(j - 1)
+            avg = (convert(T, W[i, j]) + convert(T, W[j, i])) / 2
+            Σ_buf[i, j] = avg
+            Σ_buf[j, i] = avg
+        end
+    end
+    F = LinearAlgebra.cholesky!(LinearAlgebra.Symmetric(Σ_buf); check = false)
+    issuccess(F) || return false
+    LinearAlgebra.ldiv!(F, μ_buf)
+    LinearAlgebra.LAPACK.potri!('U', Σ_buf)
+    @inbounds for j in 1:n, i in (j + 1):n
+        Σ_buf[i, j] = Σ_buf[j, i]
+    end
+    return true
+end
+
+@inline function _detlinear_mv_stats!(sc::_DetLinearOutScratch{T}, d::MvNormalWeightedMeanPrecision, is_w::Bool) where {T}
+    if T <: LinearAlgebra.BlasReal
+        ξ, _ = weightedmean_precision(d)
+        n = length(ξ)
+        if is_w
+            if length(sc.μw) != n || size(sc.Σw, 1) != n
+                sc.μw = Vector{T}(undef, n)
+                sc.Σw = Matrix{T}(undef, n, n)
+            end
+            _wmp_mean_cov!(sc.μw, sc.Σw, d) && return sc.μw, sc.Σw
+        else
+            if length(sc.μh) != n || size(sc.Σh, 1) != n
+                sc.μh = Vector{T}(undef, n)
+                sc.Σh = Matrix{T}(undef, n, n)
+            end
+            _wmp_mean_cov!(sc.μh, sc.Σh, d) && return sc.μh, sc.Σh
+        end
+    end
+    return mean_cov(d)
+end
+@inline _detlinear_mv_stats!(::_DetLinearOutScratch, d::MultivariateNormalDistributionsFamily, ::Bool) = mean_cov(d)
+@inline _detlinear_in_stats!(::_DetLinearOutScratch, d::PointMass) = (mean(d), nothing)
+@inline _detlinear_in_stats!(sc::_DetLinearOutScratch, d::MultivariateNormalDistributionsFamily) = _detlinear_mv_stats!(sc, d, false)
+
 # Forward (:out): exact first and second moments of wᵀ in + b
 @define_message_update_rule(
     node = DetLinear, target = :out, pure = true,
@@ -93,10 +158,11 @@ end
         q[:b]::_DetLinearBias,
         m[:in]::_DetLinearInput,
     ),
-    body = (args) -> begin
-        μw, Σw = mean_cov(args.q[:w])
+    scratch = (args) -> _detlinear_out_scratch(args.q[:w], args.m[:in]),
+    body = (scratch, args) -> begin
+        μw, Σw = _detlinear_mv_stats!(scratch, args.q[:w], true)
         μb, vb = mean_var(args.q[:b])
-        μh, Σh = _detlinear_in_stats(args.m[:in])
+        μh, Σh = _detlinear_in_stats!(scratch, args.m[:in])
         _detlinear_check_dims(μw, μh)
         m_out = dot(μw, μh) + μb
         v_out = if isnothing(Σh)
@@ -109,9 +175,8 @@ end
     end,
 )
 
-@inline function _detlinear_prec_matrix(::Type{T}, κp::T, μ::AbstractVector, Σ) where {T}
+@inline function _detlinear_prec_matrix!(W::Matrix{T}, κp::T, μ::AbstractVector, Σ) where {T}
     d = length(μ)
-    W = Matrix{T}(undef, d, d)
     @inbounds for j in 1:d
         κμj = κp * convert(T, μ[j])
         if isnothing(Σ)
@@ -130,49 +195,62 @@ end
     return W
 end
 
+@inline function _detlinear_backward_output(m_out, μ, μb)
+    ξ, _ = weightedmean_precision(m_out)
+    T = promote_type(typeof(float(ξ)), eltype(μ), typeof(float(μb)))
+    d = length(μ)
+    return MvNormalWeightedMeanPrecision(zeros(T, d), zeros(T, d, d))
+end
+
+@inline function _detlinear_fill_backward!(
+        output::MvNormalWeightedMeanPrecision{T}, ξ, κ, μ::AbstractVector, Σ, μb,
+    ) where {T}
+    ξ_out, W_out = weightedmean_precision(output)
+    if iszero(ξ) && iszero(κ)
+        fill!(ξ_out, zero(T))
+        fill!(W_out, zero(T))
+        return output
+    end
+    κp = max(convert(T, κ), zero(T))
+    c = convert(T, ξ) - κp * convert(T, μb)
+    @inbounds @simd for i in eachindex(ξ_out, μ)
+        ξ_out[i] = c * convert(T, μ[i])
+    end
+    _detlinear_prec_matrix!(W_out, κp, μ, Σ)
+    return output
+end
+
 # Backward (:in): quadratic pullback of m[:out] = (ξ, κ) through q(w), q(b)
 @define_message_update_rule(
-    node = DetLinear, target = :in, pure = true,
+    node = DetLinear, target = :in, pure = true, inplace = true,
     args = (
         m[:out]::UnivariateNormalDistributionsFamily,
         q[:w]::MultivariateNormalDistributionsFamily,
         q[:b]::_DetLinearBias,
     ),
-    body = (args) -> begin
+    preallocate = (args) -> _detlinear_backward_output(args.m[:out], mean(args.q[:w]), mean(args.q[:b])),
+    body = (output, args) -> begin
         ξ, κ = weightedmean_precision(args.m[:out])
         μw, Σw = mean_cov(args.q[:w])
         μb = mean(args.q[:b])
-        T = promote_type(typeof(float(ξ)), eltype(μw), typeof(float(μb)))
-        d = length(μw)
-        if iszero(ξ) && iszero(κ)
-            return MvNormalWeightedMeanPrecision(zeros(T, d), zeros(T, d, d))
-        end
-        κp = max(convert(T, κ), zero(T))
-        ξ_in = (convert(T, ξ) - κp * convert(T, μb)) .* convert(AbstractVector{T}, μw)
-        MvNormalWeightedMeanPrecision(ξ_in, _detlinear_prec_matrix(T, κp, μw, Σw))
+        return _detlinear_fill_backward!(output, ξ, κ, μw, Σw, μb)
     end,
 )
 
 # Backward (:w): quadratic pullback of m[:out] = (ξ, κ) through q(in), q(b)
 @define_message_update_rule(
-    node = DetLinear, target = :w, pure = true,
+    node = DetLinear, target = :w, pure = true, inplace = true,
     args = (
         m[:out]::UnivariateNormalDistributionsFamily,
         q[:b]::_DetLinearBias,
         q[:in]::_DetLinearInput,
     ),
-    body = (args) -> begin
+    preallocate = (args) -> _detlinear_backward_output(args.m[:out], mean(args.q[:in]), mean(args.q[:b])),
+    body = (output, args) -> begin
         ξ, κ = weightedmean_precision(args.m[:out])
         μh, Σh = _detlinear_in_stats(args.q[:in])
         μb = mean(args.q[:b])
-        T = promote_type(typeof(float(ξ)), eltype(μh), typeof(float(μb)))
-        d = length(μh)
-        if iszero(ξ) && iszero(κ)
-            return MvNormalWeightedMeanPrecision(zeros(T, d), zeros(T, d, d))
-        end
-        κp = max(convert(T, κ), zero(T))
-        ξ_w = (convert(T, ξ) - κp * convert(T, μb)) .* convert(AbstractVector{T}, μh)
-        MvNormalWeightedMeanPrecision(ξ_w, _detlinear_prec_matrix(T, κp, μh, Σh))
+        return _detlinear_fill_backward!(output, ξ, κ, μh, Σh, μb)
     end,
 )
 

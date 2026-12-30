@@ -310,3 +310,83 @@ end
     @test alloc_w < 1.5 * single_out_bytes
     @test alloc_wp < 1.5 * single_out_bytes
 end
+
+@testitem "DetLinear: inplace backward rules allocate zero bytes with preallocated output" begin
+    using DeltaMessagePassingRules, MessagePassingRulesBase, ExponentialFamily, BayesBase, LinearAlgebra
+    using MessagePassingRulesBase: RuleContext, Target, RuleArgs, NoAnnotations, find_message_rule, execute_rule
+
+    d = 128
+    μ = collect(range(-1.0, 1.0; length = d))
+    Σ = Matrix{Float64}(I, d, d) + 0.01 .* ones(d, d)
+    q_mv = MvNormalMeanCovariance(μ, Σ)
+    q_pm = PointMass(μ)
+    q_b = PointMass(0.3)
+    m_out = NormalWeightedMeanPrecision(1.2, 0.4)
+    m_zero = NormalWeightedMeanPrecision(0.0, 0.0)
+    ξ, κ = weightedmean_precision(m_out)
+    algo = DefaultAlgorithm()
+    ctx = RuleContext()
+    ann = NoAnnotations()
+
+    for (tgt, args, expected_W) in (
+        (Target(:in), RuleArgs(m = (out = m_out,), q = (w = q_mv, b = q_b)), κ .* (μ * μ' + Σ)),
+        (Target(:w),  RuleArgs(m = (out = m_out,), q = (b = q_b, in = q_mv)), κ .* (μ * μ' + Σ)),
+        (Target(:w),  RuleArgs(m = (out = m_out,), q = (b = q_b, in = q_pm)), κ .* (μ * μ')),
+    )
+        spec = find_message_rule(DetLinear, tgt, algo, args)
+        @test spec.inplace
+        out_buf = spec.prealloc(algo, ctx, args, tgt)
+        # Warm up
+        res = execute_rule(spec, out_buf, nothing, algo, ctx, args, ann, tgt)
+        @test res === out_buf
+        ξ_out, W_out = weightedmean_precision(res)
+        @test ξ_out ≈ (ξ - κ * 0.3) .* μ
+        @test W_out ≈ expected_W
+        @test issymmetric(W_out)
+        # Zero allocations when reusing out_buf
+        @test (@allocated execute_rule(spec, out_buf, nothing, algo, ctx, args, ann, tgt)) == 0
+
+        # Zero incoming message must clear stale buffer entries without allocating
+        zargs = tgt == Target(:in) ?
+            RuleArgs(m = (out = m_zero,), q = (w = q_mv, b = q_b)) :
+            RuleArgs(m = (out = m_zero,), q = (b = q_b, in = args.q[:in]))
+        zres = execute_rule(spec, out_buf, nothing, algo, ctx, zargs, ann, tgt)
+        @test zres === out_buf
+        zξ, zW = weightedmean_precision(zres)
+        @test iszero(zξ) && iszero(zW)
+        @test (@allocated execute_rule(spec, out_buf, nothing, algo, ctx, zargs, ann, tgt)) == 0
+    end
+end
+
+@testitem "DetLinear: forward (:out) allocates zero bytes with scratch on MvNormalWeightedMeanPrecision" begin
+    using DeltaMessagePassingRules, MessagePassingRulesBase, ExponentialFamily, BayesBase, LinearAlgebra
+    using MessagePassingRulesBase: RuleContext, Target, RuleArgs, NoAnnotations, find_message_rule, rule_scratch, execute_rule
+
+    d = 128
+    μw = collect(range(-0.5, 0.5; length = d))
+    μh = collect(range(0.1, 1.0; length = d))
+    W = Matrix{Float64}(I, d, d) * 2.0 + 0.01 .* ones(d, d)
+    q_w = MvNormalWeightedMeanPrecision(W * μw, W)
+    q_b = PointMass(0.3)
+    m_in = MvNormalWeightedMeanPrecision(W * μh, W)
+    algo = DefaultAlgorithm()
+    ctx = RuleContext()
+    ann = NoAnnotations()
+    tgt = Target(:out)
+    args = RuleArgs(q = (w = q_w, b = q_b), m = (in = m_in,))
+    spec = find_message_rule(DetLinear, tgt, algo, args)
+    sc = rule_scratch(spec, algo, ctx, args, tgt)
+    @test sc !== nothing
+
+    # Reference values via fresh mean_cov
+    Σ = inv(W)
+    expected_m = dot(μw, μh) + 0.3
+    expected_v = dot(μw, Σ, μw) + dot(μh, Σ, μh) + dot(Σ, Σ)
+
+    run_once(s, sc, a, c, ar, an, t) = execute_rule(s, nothing, sc, a, c, ar, an, t)
+    res = run_once(spec, sc, algo, ctx, args, ann, tgt)
+    m, v = mean_var(res)
+    @test m ≈ expected_m
+    @test v ≈ expected_v
+    @test (@allocated run_once(spec, sc, algo, ctx, args, ann, tgt)) == 0
+end
